@@ -211,6 +211,19 @@ function jobAuthors(video, channel) {
   return authors;
 }
 
+export function sourceSummary(jobs = []) {
+  const counts = { vtt: 0, pdf: 0, html: 0 };
+  for (const job of jobs) {
+    const source = job.source ?? "vtt";
+    counts[source] = (counts[source] ?? 0) + 1;
+  }
+
+  return ["vtt", "pdf", "html"]
+    .filter((source) => counts[source] > 0)
+    .map((source) => `${counts[source]} ${source}`)
+    .join(", ");
+}
+
 function frontmatter(
   job,
   {
@@ -1115,7 +1128,11 @@ export async function runGenerateMarkdown({
     ),
   );
 
-  console.error(`${jobs.length} markdown(s) to generate with ${modelId}`);
+  const summary = sourceSummary(jobs);
+  console.error(
+    `${jobs.length} markdown(s) to generate with ${modelId}` +
+      (summary ? ` (sources: ${summary})` : ""),
+  );
 
   const stats = {
     generated: 0,
@@ -1205,13 +1222,24 @@ export async function runGenerateMarkdown({
             const prepared = await prepareHtmlSource(job, {
               fetchImpl,
               retryDelaysMs: HTML_RETRY_DELAYS_MS,
+              onProgress: ({ step, total, cached }) => {
+                if (step === "fetch") {
+                  task.output = `fetching html page  ${name}`;
+                } else if (step === "extract") {
+                  task.output = `extracting html article  ${name}`;
+                } else if (step === "images" && total > 0) {
+                  const action = cached ? "checking" : "downloading";
+                  task.output =
+                    `${action} ${total} image${total === 1 ? "" : "s"} [source: html]  ${name}`;
+                }
+              },
             });
             available++;
             const images = prepared.media.filter(
               (entry) => entry.kind === "image",
             ).length;
             task.output =
-              `prepared html  ${name}  (${images} image${images === 1 ? "" : "s"})`;
+              `prepared [source: html]  ${name}  (${images} image${images === 1 ? "" : "s"})`;
             return;
           }
 
@@ -1267,7 +1295,13 @@ export async function runGenerateMarkdown({
       await forEachConcurrent(items, llmConcurrency, async (job) => {
         const md = `${job.base}.md`;
         const name = relative(dir, md);
+        const source = job.source ?? "vtt";
+        const sourceTag = `[source: ${source}]`;
         try {
+          if (source !== "vtt") {
+            task.output = `reading ${sourceTag} transcript  ${name}`;
+          }
+
           let transcript;
           let html;
           if (job.source === "pdf") {
@@ -1328,12 +1362,12 @@ export async function runGenerateMarkdown({
             (nextAttempt, totalAttempts, waitMs, error) => {
               task.output = `retrying in ${Math.round(waitMs / 1000)}s ` +
                 `(attempt ${nextAttempt}/${totalAttempts}) ` +
-                `${describeCause(error)}  ${name}`;
+                `${describeCause(error)}  ${sourceTag} ${name}`;
             },
             (part, totalParts) => {
               task.output = totalParts > 1
-                ? `generating part ${part}/${totalParts}  ${name}`
-                : `generating  ${name}`;
+                ? `generating ${sourceTag} part ${part}/${totalParts}  ${name}`
+                : `generating ${sourceTag}  ${name}`;
             },
           );
 
@@ -1361,10 +1395,10 @@ export async function runGenerateMarkdown({
             error.elapsed = elapsed;
             error.cost = cost;
             stats.errors++;
-            stats.failures.push({ name, reason: error.message });
+            stats.failures.push({ name, source, reason: error.message });
             task.output = finishReason === "length"
-              ? `error (output limit reached; see failures)  ${name}`
-              : `error (${error.message})  ${name}`;
+              ? `error (output limit reached; see failures)  ${sourceTag} ${name}`
+              : `error (${error.message})  ${sourceTag} ${name}`;
             return;
           }
 
@@ -1377,8 +1411,8 @@ export async function runGenerateMarkdown({
               usage,
             });
             stats.errors++;
-            stats.failures.push({ name, reason });
-            task.output = `error (${reason})  ${name}`;
+            stats.failures.push({ name, source, reason });
+            task.output = `error (${reason})  ${sourceTag} ${name}`;
             return;
           }
 
@@ -1425,7 +1459,7 @@ export async function runGenerateMarkdown({
                         task.output = `inferring speaker names, retrying in ` +
                           `${Math.round(waitMs / 1000)}s ` +
                           `(attempt ${nextAttempt}/${totalAttempts}) ` +
-                          `${describeCause(error)}  ${name}`;
+                          `${describeCause(error)}  ${sourceTag} ${name}`;
                       },
                     },
                   );
@@ -1484,7 +1518,7 @@ export async function runGenerateMarkdown({
                     task.output = `detecting dialogue, retrying in ` +
                       `${Math.round(waitMs / 1000)}s ` +
                       `(attempt ${nextAttempt}/${totalAttempts}) ` +
-                      `${describeCause(error)}  ${name}`;
+                      `${describeCause(error)}  ${sourceTag} ${name}`;
                   },
                 },
               );
@@ -1524,12 +1558,6 @@ export async function runGenerateMarkdown({
             : likelyDialogue === false
               ? "monologue"
               : "dialogue?";
-          const sourceLabel =
-            job.source === "pdf"
-              ? " (pdf)"
-              : job.source === "html"
-                ? " (html)"
-                : "";
           const namesLabel =
             speakerNames && Object.keys(speakerNames).length > 0
               ? `  names ${Object.entries(speakerNames)
@@ -1539,11 +1567,11 @@ export async function runGenerateMarkdown({
                 ? "  names ?"
                 : "";
           task.output =
-            `generated${sourceLabel}  ${name}  ${dialogueLabel}${namesLabel}  ${metrics}`;
+            `generated ${sourceTag}  ${name}  ${dialogueLabel}${namesLabel}  ${metrics}`;
         } catch (error) {
           stats.errors++;
-          stats.failures.push({ name, reason: error.message });
-          task.output = `error (${error.message})  ${name}`;
+          stats.failures.push({ name, source, reason: error.message });
+          task.output = `error (${error.message})  ${sourceTag} ${name}`;
         } finally {
           const upToDate = stats.already + stats.generated;
           task.title = `Generate markdown (${upToDate}/${jobs.length}${already})`;
@@ -1578,7 +1606,8 @@ export async function runGenerateMarkdown({
   if (stats.failures.length > 0) {
     console.error("\nfailures:");
     for (const failure of stats.failures) {
-      console.error(`  - ${failure.name}: ${failure.reason}`);
+      const tag = failure.source ? `[source: ${failure.source}] ` : "";
+      console.error(`  - ${tag}${failure.name}: ${failure.reason}`);
     }
   }
 

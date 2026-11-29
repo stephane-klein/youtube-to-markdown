@@ -626,6 +626,7 @@ export async function prepareHtmlSource(
     overwrite = false,
     retryDelaysMs = DEFAULT_RETRY_DELAYS_MS,
     timeoutMs = FETCH_TIMEOUT_MS,
+    onProgress,
   } = {},
 ) {
   const pageFile = join(job.rawDir, "page.html");
@@ -640,6 +641,7 @@ export async function prepareHtmlSource(
   let html = cachedHtml;
   let fetched = false;
   if (!cacheMatches) {
+    onProgress?.({ step: "fetch", url: job.html });
     html = await fetchHtml(job.html, { fetchImpl, retryDelaysMs, timeoutMs });
     await mkdir(job.rawDir, { recursive: true });
     await writeFile(pageFile, html);
@@ -647,10 +649,15 @@ export async function prepareHtmlSource(
     fetched = true;
   }
 
+  onProgress?.({ step: "extract" });
   const article = extractHtmlArticle(html, {
     url: job.html,
     title: job.title,
   });
+  const imageCount = article.media.filter(
+    (entry) => entry.kind === "image",
+  ).length;
+  onProgress?.({ step: "images", total: imageCount, cached: !fetched });
   const images = await downloadImages(article.media, {
     dir: job.rawDir,
     fetchImpl,

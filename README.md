@@ -452,16 +452,20 @@ Then:
 
 ```sh
 $ youtube-to-markdown generate-markdown
-74 markdown(s) to generate with mimo-v2.5
+74 markdown(s) to generate with mimo-v2.5 (sources: 74 vtt)
 ✔ Prepare transcripts (73/74)
   › downloaded  2017-08-04_nietzsche-la-morale-des-winners-genealogie-de-la-morale-1-2.fr.md
   › skipped (no transcript)  2017-06-26_favoriser-l-honnetete-democratie-18.fr.md
 ✔ Generate markdown (73/74, 37 already)
-  › generated  2017-10-13_le-scepticisme-le-trilemme-d-agrippa-grain-de-philo-14-ep-2.fr.md  mimo-v2.5  llm 87.1s  4428 in / 3262 out  ~$0.000927
+  › generated [source: vtt]  2017-10-13_le-scepticisme-le-trilemme-d-agrippa-grain-de-philo-14-ep-2.fr.md  mimo-v2.5  llm 87.1s  4428 in / 3262 out  ~$0.000927
   …
 summary: 36 generated, 37 already generated, 1 skipped, 0 error
 total: 3135.6s, 159408 in / 117432 out, ~$0.033372
 ```
+
+The startup line counts the transcript sources. Every generation progress line
+carries `[source: vtt]`, `[source: pdf]` or `[source: html]`, so a long
+generation says whether it reads a VTT, a PDF or an HTML page.
 
 The command sends each transcript to an LLM through ai-sdk, configured with the
 API key (`OPENAI_API_KEY` or `--api-key`), the model (`YT_TO_MD_MODEL_ID` or
@@ -488,12 +492,15 @@ many videos have a transcript (`available/total`) and fetches the missing VTT
 files, at most `--ytdlp-concurrency` at a time (default 2); only downloads,
 skips and errors are listed. A PDF source is checked in the same phase and is
 never downloaded. An HTML source is fetched and its images are downloaded in
-the same phase, at most `--ytdlp-concurrency` at a time. The `Generate markdown`
+the same phase, at most `--ytdlp-concurrency` at a time; the phase shows
+`fetching html page`, `extracting html article`, then `downloading N images`
+or `checking N images` before `prepared [source: html]`. The `Generate markdown`
 phase converts the transcripts into flat text, at most `--concurrency` at a time
 (default 6), reporting the number of up-to-date Markdown files over the whole
-feed (`ready/total, N already`). The `Label speakers` phase then labels the
-dialogue files, except for HTML sources. Each phase keeps only the last 20
-events on screen, so it stays bounded even with a large feed.
+feed (`ready/total, N already`). It shows the source tag on `reading`,
+`generating` and `generated`. The `Label speakers` phase then labels the dialogue
+files, except for HTML sources. Each phase keeps only the last 20 events on
+screen, so it stays bounded even with a large feed.
 
 Retryable API errors (HTTP 408, 409, 429 or >= 500) are retried with growing
 delays — 10 s, 30 s, 60 s by default, configurable with `--retry-delays`
@@ -502,7 +509,7 @@ from the server is honored when longer than the schedule. Each retry line shows
 the reason reported by the API (status and response body), for example:
 
 ```
-retrying in 30s (attempt 3/4) HTTP 429 rate limited  david-cayla/....fr.md
+retrying in 30s (attempt 3/4) HTTP 429 rate limited  [source: vtt] david-cayla/....fr.md
 ```
 
 After the last attempt the file is reported as an error and is retried on the

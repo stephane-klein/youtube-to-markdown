@@ -28,6 +28,7 @@ import {
   proseBlocks,
   reasoningOptions,
   smoothPrompt,
+  sourceSummary,
   sumUsage,
   summaryMarkers,
 } from "../src/generate-markdown.js";
@@ -554,6 +555,21 @@ test("frontmatter defaults the transcript source to VTT", () => {
   );
   assert.match(output, /^transcript_source: vtt$/m);
   assert.equal(output.includes("transcript_pdf"), false);
+});
+
+test("sourceSummary counts each transcript source", () => {
+  assert.equal(
+    sourceSummary([
+      { source: "vtt" },
+      { source: "vtt" },
+      { source: "pdf" },
+      { source: "html" },
+    ]),
+    "2 vtt, 1 pdf, 1 html",
+  );
+  assert.equal(sourceSummary([{ source: "html" }]), "1 html");
+  assert.equal(sourceSummary([{}]), "1 vtt");
+  assert.equal(sourceSummary([]), "");
 });
 
 test("jobAuthors prefers the video list over the channel list", () => {

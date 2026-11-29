@@ -258,14 +258,21 @@ test("prepareHtmlSource downloads the page and its images once", async () => {
       rawDir: dir,
     };
     const first = fakeFetch();
+    const steps = [];
     const prepared = await prepareHtmlSource(job, {
       fetchImpl: first.fetchImpl,
       retryDelaysMs: [],
+      onProgress: (event) => steps.push(event),
     });
 
     assert.equal(prepared.fetched, true);
     assert.equal(prepared.images.get(imageUrl), "image-1.png");
     assert.deepEqual(first.calls, [articleUrl, imageUrl]);
+    assert.deepEqual(steps, [
+      { step: "fetch", url: articleUrl },
+      { step: "extract" },
+      { step: "images", total: 1, cached: false },
+    ]);
     assert.equal(await readFile(join(dir, "page.html"), "utf8"), fixtureHtml);
     assert.equal(
       await readFile(join(dir, "page.url"), "utf8"),
@@ -274,16 +281,22 @@ test("prepareHtmlSource downloads the page and its images once", async () => {
     assert.ok(await exists(join(dir, "image-1.png")));
 
     const secondCalls = [];
+    const cachedSteps = [];
     const second = await prepareHtmlSource(job, {
       fetchImpl: async (url) => {
         secondCalls.push(url);
         throw new Error("should not fetch");
       },
       retryDelaysMs: [],
+      onProgress: (event) => cachedSteps.push(event),
     });
     assert.deepEqual(secondCalls, []);
     assert.equal(second.fetched, false);
     assert.equal(second.images.get(imageUrl), "image-1.png");
+    assert.deepEqual(cachedSteps, [
+      { step: "extract" },
+      { step: "images", total: 1, cached: true },
+    ]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
