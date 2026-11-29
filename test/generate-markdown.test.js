@@ -14,6 +14,9 @@ import {
   emptyOutputReason,
   estimateCost,
   frontmatter,
+  hardWrap,
+  HTML_FIDELITY_REMINDER,
+  HTML_SYSTEM,
   jobAuthors,
   looksLikeSummary,
   metricsLine,
@@ -22,6 +25,7 @@ import {
   parseDetection,
   PDF_FIDELITY_REMINDER,
   plannedBudget,
+  proseBlocks,
   reasoningOptions,
   smoothPrompt,
   sumUsage,
@@ -444,6 +448,93 @@ test("frontmatter records a PDF transcript source", () => {
   );
   assert.match(output, /^transcript_source: pdf$/m);
   assert.match(output, /^transcript_pdf: raws\/test\.pdf$/m);
+});
+
+test("frontmatter records an HTML transcript source and speaker names", () => {
+  const output = frontmatter(
+    {
+      url: "https://example.com/video",
+      titles: { fr: "Title" },
+      lang: "fr",
+      source: "html",
+      html: "https://example.com/article",
+    },
+    {
+      modelId: "mimo-v2.5",
+      usage: usage(10, 5),
+      elapsed: 1.2,
+      cost: 0.001,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      price: null,
+      chunks: 1,
+      likelyDialogue: true,
+      speakerNames: { G: "Gilles", M: "Marina" },
+    },
+  );
+  assert.match(output, /^transcript_source: html$/m);
+  assert.match(output, /^transcript_html: https:\/\/example\.com\/article$/m);
+  assert.match(output, /^speaker_names:$/m);
+  assert.match(output, /^  G: Gilles$/m);
+  assert.match(output, /^  M: Marina$/m);
+});
+
+test("frontmatter omits speaker_names when no name was applied", () => {
+  const output = frontmatter(
+    {
+      url: "https://example.com/video",
+      titles: { fr: "Title" },
+      lang: "fr",
+      source: "html",
+      html: "https://example.com/article",
+    },
+    {
+      modelId: "mimo-v2.5",
+      usage: usage(10, 5),
+      elapsed: 1.2,
+      cost: 0.001,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      price: null,
+      chunks: 1,
+      likelyDialogue: true,
+      speakerNames: {},
+    },
+  );
+  assert.equal(output.includes("speaker_names"), false);
+});
+
+test("HTML prompts mention the media markers and turn markers", () => {
+  assert.match(HTML_SYSTEM, /@@YTMD-MEDIA-n@@/);
+  assert.match(HTML_SYSTEM, /turn markers/);
+  assert.match(HTML_FIDELITY_REMINDER, /media marker/);
+});
+
+test("hardWrap leaves blockquotes untouched", () => {
+  const body = "> Une citation assez longue qui ne doit pas être rewrappée comme un paragraphe ordinaire.";
+  assert.equal(hardWrap(body), body);
+});
+
+test("normalizeSpeakerLabels keeps a media token on its own block", () => {
+  const body = "**Journaliste :**\n\n@@YTMD-MEDIA-1@@";
+  assert.equal(
+    normalizeSpeakerLabels(body),
+    "**Journaliste :**\n\n@@YTMD-MEDIA-1@@",
+  );
+});
+
+test("proseBlocks skips headings and media markers", () => {
+  const blocks = proseBlocks(
+    "## Heading\n\n@@YTMD-MEDIA-1@@\n\nA paragraph.\n\n> A quote.",
+  );
+  assert.deepEqual(
+    blocks.map((block) => block.text),
+    ["A paragraph.", "> A quote."],
+  );
+  assert.deepEqual(
+    blocks.map((block) => block.index),
+    [2, 3],
+  );
 });
 
 test("frontmatter defaults the transcript source to VTT", () => {

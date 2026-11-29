@@ -107,7 +107,7 @@ const cli = yargs(hideBin(process.argv))
   )
   .command(
     "generate-markdown",
-    "Turn the VTT or PDF transcripts into Markdown prose with an LLM",
+    "Turn the VTT, PDF or HTML transcripts into Markdown prose with an LLM",
     (yargs) =>
       yargs
         .option("model", {

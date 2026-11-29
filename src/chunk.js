@@ -40,9 +40,14 @@ export function lastBlock(markdown) {
 }
 
 export function replaceFirstBlock(markdown, replacement) {
+  return replaceBlockAt(markdown, 0, replacement);
+}
+
+export function replaceBlockAt(markdown, index, replacement) {
   const blocks = splitBlocks(markdown);
   if (blocks.length === 0) return replacement;
-  blocks[0] = replacement;
+  if (index < 0 || index >= blocks.length) return markdown;
+  blocks[index] = replacement;
   return blocks.join("\n\n");
 }
 

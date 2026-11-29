@@ -6,6 +6,7 @@ import {
   estimateTokens,
   firstBlock,
   lastBlock,
+  replaceBlockAt,
   replaceFirstBlock,
 } from "../src/chunk.js";
 
@@ -51,4 +52,13 @@ test("firstBlock, lastBlock and replaceFirstBlock operate on the boundaries", ()
     replaceFirstBlock(markdown, "rewritten"),
     "rewritten\n\nmiddle\n\nlast paragraph",
   );
+});
+
+test("replaceBlockAt replaces the requested block only", () => {
+  const markdown = "first\n\n@@YTMD-MEDIA-1@@\n\nlast";
+  assert.equal(
+    replaceBlockAt(markdown, 2, "rewritten"),
+    "first\n\n@@YTMD-MEDIA-1@@\n\nrewritten",
+  );
+  assert.equal(replaceBlockAt(markdown, 9, "ignored"), markdown);
 });

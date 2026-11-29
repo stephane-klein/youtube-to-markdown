@@ -28,7 +28,9 @@ const SENTENCE_END =
 
 const isHeading = (text) => /^#{1,6}\s/.test(text);
 const isStructured = (text) =>
-  /^\s*(-|\*|\d+\.)\s/.test(text) || /^\s*\|/.test(text);
+  /^\s*(-|\*|\d+\.)\s/.test(text) ||
+  /^\s*\|/.test(text) ||
+  /^\s*>/.test(text);
 
 function splitSentences(text) {
   const out = [];

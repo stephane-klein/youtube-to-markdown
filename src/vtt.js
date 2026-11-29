@@ -111,6 +111,66 @@ export async function downloadVtt(url, lang, dest) {
   }
 }
 
+function assertTranscriptHtml(video) {
+  if (
+    video.transcript_html !== undefined &&
+    video.transcript_html !== null &&
+    (typeof video.transcript_html !== "object" ||
+      Array.isArray(video.transcript_html))
+  ) {
+    throw new Error(
+      "transcript_html must be an object mapping languages to HTTP(S) URLs",
+    );
+  }
+}
+
+function assertSpeakerNames(video) {
+  if (video.speaker_names === undefined || video.speaker_names === null) {
+    return;
+  }
+  if (
+    typeof video.speaker_names !== "object" ||
+    Array.isArray(video.speaker_names)
+  ) {
+    throw new Error(
+      "speaker_names must be an object mapping initials to names",
+    );
+  }
+
+  for (const [initial, name] of Object.entries(video.speaker_names)) {
+    if (!/^[A-Za-z][A-Za-z0-9-]{0,3}$/.test(initial)) {
+      throw new Error(
+        `speaker_names key must be 1 to 4 letters: ${initial}`,
+      );
+    }
+    if (typeof name !== "string" || !name.trim() || /[\r\n]/.test(name)) {
+      throw new Error(`speaker_names.${initial} must be a non-empty name`);
+    }
+  }
+}
+
+function httpUrl(value, label) {
+  let parsed;
+  try {
+    parsed = new URL(`${value ?? ""}`.trim());
+  } catch {
+    throw new Error(`${label} must be an HTTP(S) URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`${label} must be an HTTP(S) URL`);
+  }
+  return parsed.href;
+}
+
+function normalizedSpeakerNames(video) {
+  return Object.fromEntries(
+    Object.entries(video.speaker_names ?? {}).map(([initial, name]) => [
+      initial.toUpperCase(),
+      name.trim(),
+    ]),
+  );
+}
+
 function transcriptSources(video) {
   if (
     video.transcript_pdf !== undefined &&
@@ -122,20 +182,44 @@ function transcriptSources(video) {
       "transcript_pdf must be an object mapping languages to PDF paths",
     );
   }
+  assertTranscriptHtml(video);
 
   const sources = new Map();
   for (const [lang, on] of Object.entries(video.download_vtt ?? {})) {
     if (!on) continue;
-    sources.set(lang, { downloadVtt: true, pdf: null });
+    sources.set(lang, { downloadVtt: true, pdf: null, html: null });
   }
   for (const [lang, path] of Object.entries(video.transcript_pdf ?? {})) {
     if (path === undefined || path === null || path === false) continue;
     if (typeof path !== "string" || !path.trim()) {
       throw new Error(`transcript_pdf.${lang} must be a non-empty path`);
     }
-    const current = sources.get(lang) ?? { downloadVtt: false, pdf: null };
+    const current = sources.get(lang) ?? {
+      downloadVtt: false,
+      pdf: null,
+      html: null,
+    };
     sources.set(lang, { ...current, pdf: path.trim() });
   }
+  for (const [lang, url] of Object.entries(video.transcript_html ?? {})) {
+    if (url === undefined || url === null || url === false) continue;
+    const href = httpUrl(url, `transcript_html.${lang}`);
+    const current = sources.get(lang) ?? {
+      downloadVtt: false,
+      pdf: null,
+      html: null,
+    };
+    sources.set(lang, { ...current, html: href });
+  }
+
+  for (const [lang, source] of sources) {
+    if (source.pdf && source.html) {
+      throw new Error(
+        `transcript_pdf and transcript_html are both set for ${lang}; keep only one`,
+      );
+    }
+  }
+
   return sources;
 }
 
@@ -157,6 +241,7 @@ export function videoJobs(video, dir = DEFAULT_DIR, folderSlug = null) {
   if (video.speakers !== undefined && !Array.isArray(video.speakers)) {
     throw new Error("speakers must be an array");
   }
+  assertSpeakerNames(video);
 
   const folder = assertFolderSlug(folderSlug);
   const sources = transcriptSources(video);
@@ -166,19 +251,23 @@ export function videoJobs(video, dir = DEFAULT_DIR, folderSlug = null) {
   if (!slug) return [];
 
   const prefix = Number.isInteger(video.index) ? `${video.index}-` : "";
+  const speakerNames = normalizedSpeakerNames(video);
 
-  return [...sources].map(([lang, { downloadVtt, pdf }]) => {
+  return [...sources].map(([lang, { downloadVtt, pdf, html }]) => {
     const name = `${prefix}${video.date}_${slug}.${lang}`;
     const base = folder ? join(dir, folder, name) : join(dir, name);
     return {
       url: video.url,
       lang,
+      name,
       title: primaryTitle(video),
       titles: video.title,
       dialogue: video.dialogue,
       speakers: video.speakers,
-      source: pdf ? "pdf" : "vtt",
+      speakerNames,
+      source: pdf ? "pdf" : html ? "html" : "vtt",
       pdf,
+      html,
       downloadVtt,
       generate: wantsMarkdown(video, lang),
       base,

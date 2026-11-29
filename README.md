@@ -80,8 +80,8 @@ Commands:
   extract-video-metadata  Fetch the videos of each feed source (channel or
                           playlist) from YouTube into the configuration file
   download-vtt            Download the VTT transcripts of the marked videos
-  generate-markdown       Turn the VTT or PDF transcripts into Markdown prose
-                          with an LLM
+  generate-markdown       Turn the VTT, PDF or HTML transcripts into Markdown
+                          prose with an LLM
   label-speakers          Add speaker labels to dialogue Markdown files
   markdown-stats          Report global tokens, cost and time from the Markdown
                           frontmatter
@@ -323,6 +323,9 @@ PDF wins for generation. `download_vtt` still controls the separate
 `download-vtt` command; `generate-markdown` does not download a VTT for a PDF
 source.
 
+`transcript_pdf` and `transcript_html` cannot both be set for the same language.
+The command stops with an explicit error instead of choosing silently.
+
 If the declared PDF is missing, the generation fails with an explicit error.
 The command does not fall back to the VTT. If the PDF has no text layer (a
 scan), the command stops with an error because OCR is not supported.
@@ -340,11 +343,96 @@ Use `--force` to regenerate a Markdown file after I update its PDF.
 The labelling pass still needs a VTT for its speaker cues, so a PDF-only video
 does not produce a `.dialogue.md` file.
 
+## Use an HTML transcript instead of the YouTube one
+
+Some shows publish the script of an episode as a web page. The page also carries
+the site chrome: header, sidebars, related links and footer. I declare the page
+URL with `transcript_html`:
+
+```yaml
+      - title:
+          fr: "Example episode: a subtitle"
+        date: 2026-01-01
+        url: https://www.youtube.com/watch?v=example
+        generate_markdown:
+          fr: true
+        transcript_html:
+          fr: https://example.com/example-episode/
+        # Optional: impose the names behind the turn initials.
+        speaker_names:
+          G: Gilles
+          M: Marina
+```
+
+The URL must use HTTP or HTTPS. The CLI fetches the page once and stores it in
+`raws/<folder_slug>/<date>_<slug>.<lang>/page.html`, next to a `page.url` file.
+Later runs read the local page and do not touch the network. Delete `page.html`
+to fetch the page again. `--force` regenerates the Markdown from the saved page,
+but does not refresh the page itself.
+
+The article is extracted with Mozilla Readability and converted to Markdown with
+Turndown. Navigation, sidebars, related articles and the footer are removed. The
+page must contain the article in its server response: the command does not run
+JavaScript. If a site blocks the fetch or renders the article in the browser,
+save the page yourself as `page.html` and write its URL in `page.url`, in the
+same directory.
+
+The content images are downloaded into the same directory as `image-1.png`,
+`image-2.jpg`, and so on. The extension follows the image format (`png`, `jpg`,
+`webp`, ...). A `figcaption` becomes the image alt text; an image without a
+caption keeps an empty alt. The Markdown points to the local files
+with a path relative to the YAML file, for example
+`raws/example-channel/2026-01-01_example-episode.fr/image-1.png`. The page and
+its images are retried on transient failures, with short delays; after that the
+job fails and no Markdown is written.
+
+A YouTube embed becomes a link with its timestamp, for example
+`[Vidéo YouTube — extrait à 0:07](https://www.youtube.com/watch?v=…&t=7s)`. The
+bold paragraph that names the quoted source stays where it is in the article.
+Other embedded videos become a simple link to their player URL.
+
+The LLM pass keeps the source headings, the bold source labels and the turn
+markers such as `G –` and `M –`. It removes the production notes that are not
+spoken: bracketed stage directions, comments addressed to the editor and
+separator lines made of underscores. It does not rewrite the dialogue.
+
+After the text pass, a small LLM request identifies the people behind the turn
+initials from the video title, the page byline, the known authors and the
+beginning of the transcript. The command applies only the names returned with
+high confidence, and writes `Gilles – …` instead of `G – …`. If the model is not
+sure, the initial stays in place. Set `speaker_names` in the YAML to impose the
+mapping and skip the inference.
+
+The generated file keeps the usual name and layout. Its frontmatter records the
+source and the names that were applied:
+
+```yaml
+transcript_source: html
+transcript_html: https://example.com/example-episode/
+speaker_names:
+  G: Gilles
+  M: Marina
+```
+
+`generate_markdown` remains the switch that authorises the LLM call. A
+`transcript_html` entry without `generate_markdown` produces no Markdown.
+
+`download_vtt` may coexist with `transcript_html`. It still controls the
+separate `download-vtt` command, but `generate-markdown` uses the HTML page and
+does not fall back to the VTT when the page fails. Remove `transcript_html` if I
+want to use the VTT instead.
+
+The labelling pass ignores HTML sources: the flat Markdown already carries its
+turn markers, replaced by names when the inference succeeds, so no
+`.dialogue.md` file is produced. The `reorganize` command does not move the
+`raws` bundle when `folder_slug` changes; move the directory yourself or
+regenerate with `--force`.
+
 ## Generate Markdown text from the transcripts
 
 I mark the videos I want as Markdown with `generate_markdown`. The transcript is
-downloaded first if it is not there yet, or read from its PDF when
-`transcript_pdf` is set:
+downloaded first if it is not there yet, or read from its PDF or HTML page when
+`transcript_pdf` or `transcript_html` is set:
 
 ```yaml
     download_vtt:
@@ -399,11 +487,13 @@ The command runs in three sequential phases. `Prepare transcripts` reports how
 many videos have a transcript (`available/total`) and fetches the missing VTT
 files, at most `--ytdlp-concurrency` at a time (default 2); only downloads,
 skips and errors are listed. A PDF source is checked in the same phase and is
-never downloaded. The `Generate markdown` phase converts the transcripts into
-flat text, at most `--concurrency` at a time (default 6), reporting the number of
-up-to-date Markdown files over the whole feed (`ready/total, N already`). The
-`Label speakers` phase then labels the dialogue files. Each phase keeps only the
-last 20 events on screen, so it stays bounded even with a large feed.
+never downloaded. An HTML source is fetched and its images are downloaded in
+the same phase, at most `--ytdlp-concurrency` at a time. The `Generate markdown`
+phase converts the transcripts into flat text, at most `--concurrency` at a time
+(default 6), reporting the number of up-to-date Markdown files over the whole
+feed (`ready/total, N already`). The `Label speakers` phase then labels the
+dialogue files, except for HTML sources. Each phase keeps only the last 20
+events on screen, so it stays bounded even with a large feed.
 
 Retryable API errors (HTTP 408, 409, 429 or >= 500) are retried with growing
 delays — 10 s, 30 s, 60 s by default, configurable with `--retry-delays`
@@ -579,6 +669,10 @@ samples the beginning and the end of the flat text and writes
 detection returned `null`. Existing flat files are not migrated automatically:
 the new naming applies to files generated by this version.
 
+The labelling pass ignores HTML sources. Their flat Markdown already contains
+the turn markers, and `generate-markdown` replaces the initials with the
+inferred names, so no `.dialogue.md` file is needed.
+
 ## Organize the files into folders
 
 A channel may set `folder_slug` to keep its files in their own subdirectory of
@@ -598,6 +692,9 @@ A file that no longer matches any video of the feed is an orphan: the command
 moves it under `contents_path/_orphans/`, keeping its relative path. A file whose
 target already exists, or a filename shared by two channels with different
 `folder_slug`, is reported as a conflict and left untouched.
+
+`reorganize` only walks `contents_path`. The `raws/<folder>/<base>/` directory
+created for an HTML source is not moved, even when `folder_slug` changes.
 
 ## Report the tokens, cost and time
 

@@ -318,6 +318,9 @@ export async function runLabelSpeakers({
     for (const video of channel.videos ?? []) {
       for (const job of videoJobs(video, dir, channel.folder_slug)) {
         if (!job.generate) continue;
+        // HTML transcripts already carry their own turn markers, replaced by
+        // the inferred names during generation.
+        if (job.source === "html") continue;
         if (job.source === "pdf" && !(await exists(job.vtt))) continue;
         jobs.push(job);
       }

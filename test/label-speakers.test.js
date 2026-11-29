@@ -308,6 +308,84 @@ test("labelMarkdownJson reports a preview after two invalid answers", async () =
   assert.equal(calls, 2);
 });
 
+test("runLabelSpeakers ignores an HTML transcript even with a VTT", async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const dir = await mkdtemp(join(tmpdir(), "yt-to-md-label-html-"));
+  const date = "2026-04-14";
+  const slug = "devenir-riche";
+  const base = join(dir, `${date}_${slug}.fr.md`);
+  const vtt = join(dir, `${date}_${slug}.fr.vtt`);
+  const labeled = join(dir, `${date}_${slug}.fr.dialogue.md`);
+
+  await writeFile(
+    base,
+    [
+      "---",
+      "source_url: https://example.com/video",
+      "likely_dialogue: true",
+      "---",
+      "",
+      "# Devenir riche",
+      "",
+      "G – Bonjour.",
+      "",
+      "M – Salut.",
+      "",
+    ].join("\n"),
+  );
+  await writeFile(
+    vtt,
+    [
+      "WEBVTT",
+      "",
+      "00:00:00.000 --> 00:00:01.000",
+      "Bonjour.",
+      "",
+      "00:00:01.100 --> 00:00:02.000",
+      "Salut.",
+      "",
+    ].join("\n"),
+  );
+
+  let calls = 0;
+  try {
+    await runLabelSpeakers({
+      feed: [
+        {
+          videos: [
+            {
+              title: "Devenir riche",
+              date,
+              url: "https://example.com/video",
+              download_vtt: { fr: true },
+              generate_markdown: { fr: true },
+              transcript_html: { fr: "https://example.com/article" },
+              dialogue: true,
+            },
+          ],
+        },
+      ],
+      dir,
+      concurrency: 1,
+      generate: async () => {
+        calls++;
+        return reply(JSON.stringify({ turns: [] }));
+      },
+    });
+
+    assert.equal(calls, 0);
+    assert.equal(
+      await readFile(labeled, "utf8").then(() => true, () => false),
+      false,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("runLabelSpeakers writes the labelled derivative and preserves the base", async () => {
   const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");

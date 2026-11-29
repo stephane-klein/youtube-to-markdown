@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { APICallError, generateText } from "ai";
 import { Listr, ListrLogger, ProcessOutput } from "listr2";
@@ -9,10 +9,21 @@ import {
   chunkTranscript,
   dedupeAdjacentHeadings,
   estimateTokens,
-  firstBlock,
-  lastBlock,
-  replaceFirstBlock,
+  replaceBlockAt,
+  splitBlocks,
 } from "./chunk.js";
+import {
+  applySpeakerNames,
+  isMediaToken,
+  loadHtmlArticle,
+  mediaMarkdown,
+  parseSpeakerNames,
+  prepareHtmlSource,
+  replaceMediaTokens,
+  speakerInitials,
+  speakerNamesPrompt,
+  stripMediaTokens,
+} from "./html.js";
 import { extractPdfText } from "./pdf.js";
 import { loadPricing } from "./pricing.js";
 import { vttToText } from "./vtt-cues.js";
@@ -70,6 +81,42 @@ const PDF_SYSTEM = [
 const PDF_FIDELITY_REMINDER =
   "Keep the author's words and sentence order: do not rewrite or correct the text.";
 
+const HTML_SYSTEM = [
+  "You turn the published transcript of a YouTube video into readable Markdown, without rewriting it.",
+  "- The transcript comes from the show's web page, not from YouTube's automatic captions.",
+  "- The page chrome (navigation, sidebars, comments, related links, footer) has already been removed; remove any residual chrome.",
+  "- Write in the same language as the text.",
+  "- The HTML text is the reference text: preserve its words, sentence order and meaning.",
+  "- Do not paraphrase, summarize, correct the language or replace a turn of phrase.",
+  "- If the transcript is a dialogue, keep the turn markers already present in the text, such as `G –` and `M –`.",
+  "- Do not add speaker labels, speaker names or dialogue formatting.",
+  "- Keep the source headings exactly as they are. Do not add or rename headings.",
+  "- Keep the bold source labels that identify a quoted video or a person.",
+  "- Remove the production notes that are not spoken: bracketed stage directions, comments addressed to the editor, and separator lines made of underscores.",
+  "- Keep a parenthetical remark when it belongs to what a speaker says. Only remove it when it is clearly a note for the production.",
+  "- Merge only the lines that the page split inside a sentence; keep the paragraph structure of the source.",
+  "- A line that looks like @@YTMD-MEDIA-n@@ is a media marker. Copy it unchanged, alone on its line, at the same place. Never move, merge or delete a marker.",
+  "- Do not add a main title, it is provided separately.",
+  "- Do not wrap the output in code fences.",
+  "- Output only the Markdown body.",
+  "- Before answering, reread your text and check that every media marker is still present, alone on its line.",
+].join("\n");
+
+const HTML_FIDELITY_REMINDER =
+  "Keep the author's words, the source headings, the turn markers and every media marker.";
+
+const SPEAKER_NAMES_SYSTEM = [
+  "You identify the people behind the initials used as turn markers in a transcript.",
+  "- You receive the video title, the page title, the page byline, the known authors and the beginning of the transcript.",
+  "- The transcript uses markers like `G –` and `M –` at the start of a turn.",
+  "- Map an initial to a person only when the evidence is strong: the name starts with the same letter, the text addresses the person by name, or the byline names the host.",
+  "- Use the person's public first name when the byline gives a channel or a pseudonym and the real name is well known; otherwise use the name as written in the byline.",
+  "- Never invent a name. If you are not sure, set confidence to \"low\".",
+  "- Output only JSON, without code fences.",
+  "- JSON shape: {\"speakers\":[{\"initial\":\"G\",\"name\":\"...\",\"confidence\":\"high\"|\"low\"}]}",
+  "- Only return initials that appear in the transcript.",
+].join("\n");
+
 const SMOOTH_SYSTEM = [
   "You improve the transition between two consecutive Markdown sections that were written independently.",
   "- You are given the end of the previous section and the beginning of the next one.",
@@ -119,6 +166,7 @@ const OUTPUT_FLOOR = 2048;
 const DEFAULT_CEILING = 32768;
 const DEFAULT_REASONING = "low";
 const DEFAULT_CHUNK_TARGET_TOKENS = 8000;
+const HTML_RETRY_DELAYS_MS = [1000, 3000];
 
 function isSet(value) {
   return value !== undefined && value !== null && value !== "";
@@ -175,8 +223,13 @@ function frontmatter(
     price,
     chunks,
     likelyDialogue,
+    speakerNames,
   },
 ) {
+  const appliedNames =
+    speakerNames && Object.keys(speakerNames).length > 0
+      ? speakerNames
+      : undefined;
   const data = {
     source_url: job.url,
     video_title: titleForLang(job.titles, job.lang),
@@ -185,6 +238,8 @@ function frontmatter(
     original_published_date: job.publishedDate || undefined,
     transcript_source: job.source ?? "vtt",
     ...(job.source === "pdf" ? { transcript_pdf: job.pdf } : {}),
+    ...(job.source === "html" ? { transcript_html: job.html } : {}),
+    ...(appliedNames ? { speaker_names: appliedNames } : {}),
     likely_dialogue:
       likelyDialogue === undefined ? null : likelyDialogue,
     llm: {
@@ -271,7 +326,12 @@ const isHeading = (text) => /^#{1,6}\s/.test(text);
 const isStructured = (text) =>
   text
     .split("\n")
-    .some((line) => /^\s*(-|\*|\d+\.)\s/.test(line) || /^\s*\|/.test(line));
+    .some(
+      (line) =>
+        /^\s*(-|\*|\d+\.)\s/.test(line) ||
+        /^\s*\|/.test(line) ||
+        /^\s*>/.test(line),
+    );
 
 function wrapText(text) {
   const words = text.split(/\s+/).filter(Boolean);
@@ -303,6 +363,15 @@ function normalizeSpeakerLabels(body) {
   for (const block of blocks) {
     const text = block.trim();
     if (!text) continue;
+
+    if (isMediaToken(text)) {
+      if (pendingLabel) {
+        out.push(pendingLabel);
+        pendingLabel = "";
+      }
+      out.push(text);
+      continue;
+    }
 
     if (SPEAKER_LABEL.test(text)) {
       pendingLabel = pendingLabel ? `${pendingLabel} ${text}` : text;
@@ -706,6 +775,60 @@ async function detectDialogue(ctx, { title, body, onRetry }) {
   };
 }
 
+async function inferSpeakerNames(
+  ctx,
+  {
+    videoTitle,
+    pageTitle,
+    byline,
+    authors,
+    siteName,
+    body,
+    initials,
+    onRetry,
+  },
+) {
+  const prompt = speakerNamesPrompt({
+    videoTitle,
+    pageTitle,
+    byline,
+    authors,
+    siteName,
+    body,
+    initials,
+  });
+  if (!prompt) {
+    return {
+      names: {},
+      usage: null,
+      elapsed: 0,
+      cost: 0,
+      price: null,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+    };
+  }
+
+  const result = await generateOnce(ctx, {
+    system: SPEAKER_NAMES_SYSTEM,
+    prompt,
+    maxOutputTokens: 1024,
+    temperature: 0,
+    onRetry,
+  });
+
+  if (result.finishReason !== "stop") {
+    throw new Error(
+      `speaker name inference stopped with finishReason=${result.finishReason}`,
+    );
+  }
+
+  return {
+    ...result,
+    names: parseSpeakerNames(result.text, initials),
+  };
+}
+
 function sumUsage(usages) {
   const present = usages.filter(Boolean);
   if (present.length === 0) return null;
@@ -759,6 +882,14 @@ function createLimiter(limit) {
       queue.push({ task, resolve, reject });
       pump();
     });
+}
+
+function proseBlocks(markdown) {
+  return splitBlocks(markdown)
+    .map((block, index) => ({ text: block.trim(), index }))
+    .filter(
+      ({ text }) => text && !isHeading(text) && !isMediaToken(text),
+    );
 }
 
 async function toMarkdown(
@@ -849,9 +980,9 @@ async function toMarkdown(
 
   if (finishReason === "stop" && total > 1) {
     for (let index = 0; index + 1 < total; index++) {
-      const previousTail = lastBlock(bodies[index]);
-      const nextHead = firstBlock(bodies[index + 1]);
-      if (!previousTail || !nextHead) continue;
+      const previousBlock = proseBlocks(bodies[index]).at(-1);
+      const nextBlock = proseBlocks(bodies[index + 1])[0];
+      if (!previousBlock || !nextBlock) continue;
 
       const smoothing = await generateOnce(
         {
@@ -866,8 +997,8 @@ async function toMarkdown(
         },
         {
           system: SMOOTH_SYSTEM,
-          prompt: smoothPrompt(previousTail, nextHead),
-          maxOutputTokens: plannedBudget(nextHead, budgetCeiling),
+          prompt: smoothPrompt(previousBlock.text, nextBlock.text),
+          maxOutputTokens: plannedBudget(nextBlock.text, budgetCeiling),
           temperature: 0,
           onRetry,
         },
@@ -880,7 +1011,11 @@ async function toMarkdown(
       if (smoothing.finishReason === "stop") {
         const rewritten = cleanBody(smoothing.text);
         if (rewritten) {
-          bodies[index + 1] = replaceFirstBlock(bodies[index + 1], rewritten);
+          bodies[index + 1] = replaceBlockAt(
+            bodies[index + 1],
+            nextBlock.index,
+            rewritten,
+          );
         }
       }
     }
@@ -940,6 +1075,7 @@ export async function runGenerateMarkdown({
   debugLlm = false,
   dir = DEFAULT_DIR,
   configDir = process.cwd(),
+  fetchImpl,
 } = {}) {
   const key = apiKey ?? process.env.OPENAI_API_KEY;
   if (!key) throw new Error("api key is not set (--api-key or OPENAI_API_KEY)");
@@ -960,11 +1096,22 @@ export async function runGenerateMarkdown({
     (channel.videos ?? []).flatMap((video) =>
       videoJobs(video, dir, channel.folder_slug)
         .filter((job) => job.generate)
-        .map((job) => ({
-          ...job,
-          authors: jobAuthors(video, channel),
-          publishedDate: video.date,
-        })),
+        .map((job) => {
+          const rawDir = join(
+            configDir,
+            "raws",
+            channel.folder_slug ?? "",
+            job.name,
+          );
+          return {
+            ...job,
+            authors: jobAuthors(video, channel),
+            publishedDate: video.date,
+            rawDir,
+            pageHtml: join(rawDir, "page.html"),
+            linkPrefix: relative(configDir, rawDir).split(sep).join("/"),
+          };
+        }),
     ),
   );
 
@@ -976,6 +1123,7 @@ export async function runGenerateMarkdown({
     skipped: 0,
     errors: 0,
     detectionErrors: 0,
+    speakerErrors: 0,
     failures: [],
     totalSeconds: 0,
     totalInput: 0,
@@ -1039,6 +1187,9 @@ export async function runGenerateMarkdown({
       for (const job of jobs) {
         if (job.source === "pdf") {
           if (await exists(resolve(configDir, job.pdf))) available++;
+        } else if (job.source === "html") {
+          if (pendingSet.has(job)) items.push(job);
+          else if (await exists(job.pageHtml)) available++;
         } else if (await exists(job.vtt)) {
           available++;
         } else if (pendingSet.has(job)) {
@@ -1050,6 +1201,20 @@ export async function runGenerateMarkdown({
       await forEachConcurrent(items, vttConcurrency, async (job) => {
         const name = relative(dir, `${job.base}.md`);
         try {
+          if (job.source === "html") {
+            const prepared = await prepareHtmlSource(job, {
+              fetchImpl,
+              retryDelaysMs: HTML_RETRY_DELAYS_MS,
+            });
+            available++;
+            const images = prepared.media.filter(
+              (entry) => entry.kind === "image",
+            ).length;
+            task.output =
+              `prepared html  ${name}  (${images} image${images === 1 ? "" : "s"})`;
+            return;
+          }
+
           if (await exists(job.marker)) {
             stats.skipped++;
             task.output = `skipped (no transcript)  ${name}`;
@@ -1071,6 +1236,7 @@ export async function runGenerateMarkdown({
           }
         } catch (error) {
           stats.errors++;
+          if (job.source === "html") job.htmlFailed = true;
           task.output = `error (${error.message})  ${name}`;
         } finally {
           task.title = `Prepare transcripts (${available}/${total})`;
@@ -1086,7 +1252,9 @@ export async function runGenerateMarkdown({
       const items = [];
       for (const job of pending) {
         if (job.source === "pdf") items.push(job);
-        else if (await exists(job.vtt)) items.push(job);
+        else if (job.source === "html") {
+          if (!job.htmlFailed && (await exists(job.pageHtml))) items.push(job);
+        } else if (await exists(job.vtt)) items.push(job);
       }
       if (items.length === 0) {
         task.skip("nothing to generate");
@@ -1101,6 +1269,7 @@ export async function runGenerateMarkdown({
         const name = relative(dir, md);
         try {
           let transcript;
+          let html;
           if (job.source === "pdf") {
             const pdfPath = resolve(configDir, job.pdf);
             if (!(await exists(pdfPath))) {
@@ -1110,6 +1279,9 @@ export async function runGenerateMarkdown({
               title: job.title,
             });
             transcript = extracted.text;
+          } else if (job.source === "html") {
+            html = await loadHtmlArticle(job);
+            transcript = html.markdown;
           } else {
             transcript = vttToText(await readFile(job.vtt, "utf8"));
           }
@@ -1138,11 +1310,18 @@ export async function runGenerateMarkdown({
               reasoning,
               endpoint,
               debug,
-              system: job.source === "pdf" ? PDF_SYSTEM : SYSTEM,
+              system:
+                job.source === "pdf"
+                  ? PDF_SYSTEM
+                  : job.source === "html"
+                    ? HTML_SYSTEM
+                    : SYSTEM,
               reminder:
                 job.source === "pdf"
                   ? PDF_FIDELITY_REMINDER
-                  : FIDELITY_REMINDER,
+                  : job.source === "html"
+                    ? HTML_FIDELITY_REMINDER
+                    : FIDELITY_REMINDER,
             },
             job.title,
             transcript,
@@ -1211,6 +1390,72 @@ export async function runGenerateMarkdown({
             );
           }
 
+          let finalBody = hardWrap(body);
+          let namedBody = finalBody;
+          let speakerNames;
+          let hadInitials = false;
+          if (job.source === "html") {
+            const initials = speakerInitials(finalBody);
+            hadInitials = initials.length > 0;
+            let names = job.speakerNames;
+            if (!names || Object.keys(names).length === 0) {
+              names = {};
+              if (initials.length > 0) {
+                try {
+                  const inference = await inferSpeakerNames(
+                    {
+                      model,
+                      retryDelays: RETRY_DELAYS,
+                      session: `${videoSession(sessionBase, job)}-names`,
+                      limiter,
+                      priceAt,
+                      reasoning,
+                      endpoint,
+                      debug,
+                    },
+                    {
+                      videoTitle: job.title,
+                      pageTitle: html.pageTitle,
+                      byline: html.byline,
+                      authors: job.authors,
+                      siteName: html.siteName,
+                      body: finalBody,
+                      initials,
+                      onRetry: (nextAttempt, totalAttempts, waitMs, error) => {
+                        task.output = `inferring speaker names, retrying in ` +
+                          `${Math.round(waitMs / 1000)}s ` +
+                          `(attempt ${nextAttempt}/${totalAttempts}) ` +
+                          `${describeCause(error)}  ${name}`;
+                      },
+                    },
+                  );
+                  names = inference.names;
+                  stats.totalSeconds += inference.elapsed;
+                  stats.totalInput += inference.usage?.inputTokens ?? 0;
+                  stats.totalOutput += inference.usage?.outputTokens ?? 0;
+                  if (inference.cost === null) stats.costKnown = false;
+                  else stats.totalCost += inference.cost;
+                } catch (error) {
+                  stats.speakerErrors++;
+                  task.output =
+                    `speaker name inference failed (${error.message})  ${name}`;
+                }
+              }
+            }
+
+            const named = applySpeakerNames(finalBody, names);
+            namedBody = named.body;
+            finalBody = named.body;
+            speakerNames = named.applied;
+
+            const media = mediaMarkdown(html.media, {
+              images: html.images,
+              linkPrefix: job.linkPrefix,
+              lang: job.lang,
+            });
+            finalBody = replaceMediaTokens(finalBody, media);
+          }
+
           let likelyDialogue;
           if (typeof job.dialogue === "boolean") {
             likelyDialogue = job.dialogue;
@@ -1231,7 +1476,10 @@ export async function runGenerateMarkdown({
                 },
                 {
                   title: job.title,
-                  body,
+                  body:
+                    job.source === "html"
+                      ? stripMediaTokens(namedBody)
+                      : body,
                   onRetry: (nextAttempt, totalAttempts, waitMs, error) => {
                     task.output = `detecting dialogue, retrying in ` +
                       `${Math.round(waitMs / 1000)}s ` +
@@ -1263,11 +1511,12 @@ export async function runGenerateMarkdown({
             price,
             chunks,
             likelyDialogue,
+            speakerNames,
           });
           await mkdir(dirname(md), { recursive: true });
           await writeFile(
             md,
-            `${front}# ${job.title}\n\n${hardWrap(body)}\n`,
+            `${front}# ${job.title}\n\n${finalBody}\n`,
           );
           stats.generated++;
           const dialogueLabel = likelyDialogue === true
@@ -1275,9 +1524,22 @@ export async function runGenerateMarkdown({
             : likelyDialogue === false
               ? "monologue"
               : "dialogue?";
-          const sourceLabel = job.source === "pdf" ? " (pdf)" : "";
+          const sourceLabel =
+            job.source === "pdf"
+              ? " (pdf)"
+              : job.source === "html"
+                ? " (html)"
+                : "";
+          const namesLabel =
+            speakerNames && Object.keys(speakerNames).length > 0
+              ? `  names ${Object.entries(speakerNames)
+                  .map(([initial, speakerName]) => `${initial}=${speakerName}`)
+                  .join(", ")}`
+              : job.source === "html" && hadInitials
+                ? "  names ?"
+                : "";
           task.output =
-            `generated${sourceLabel}  ${name}  ${dialogueLabel}  ${metrics}`;
+            `generated${sourceLabel}  ${name}  ${dialogueLabel}${namesLabel}  ${metrics}`;
         } catch (error) {
           stats.errors++;
           stats.failures.push({ name, reason: error.message });
@@ -1301,6 +1563,9 @@ export async function runGenerateMarkdown({
     `summary: ${stats.generated} generated, ${stats.already} already generated, ${stats.skipped} skipped, ${stats.errors} error` +
       (stats.detectionErrors > 0
         ? `, ${stats.detectionErrors} dialogue detection error(s)`
+        : "") +
+      (stats.speakerErrors > 0
+        ? `, ${stats.speakerErrors} speaker name inference error(s)`
         : ""),
   );
   const seconds = stats.totalSeconds.toFixed(1);
@@ -1332,6 +1597,9 @@ export {
   frontmatter,
   generateOnce,
   hardWrap,
+  HTML_FIDELITY_REMINDER,
+  HTML_SYSTEM,
+  inferSpeakerNames,
   jobAuthors,
   metricsLine,
   normalizeSpeakerLabels,
@@ -1339,6 +1607,8 @@ export {
   PDF_FIDELITY_REMINDER,
   PDF_SYSTEM,
   plannedBudget,
+  proseBlocks,
   smoothPrompt,
+  SPEAKER_NAMES_SYSTEM,
   sumUsage,
 };
