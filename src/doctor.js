@@ -1,7 +1,7 @@
 import { access, constants } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { generateText } from "ai";
-import { loadConfig, settingsFromConfig } from "./config.js";
+import { configFiles, loadConfig, settingsFromConfig } from "./config.js";
 import {
   createModel,
   DEFAULT_REASONING,
@@ -87,12 +87,14 @@ async function loadConfigSafe(configPath) {
       (total, channel) => total + (channel.videos?.length ?? 0),
       0,
     );
+    const files = configFiles(config).length;
+    const scope = files > 1 ? `${files} files, ` : "";
     return {
       config,
       row: {
         status: "ok",
         value: configPath,
-        note: `${channels} source(s), ${videos} video(s)`,
+        note: `${scope}${channels} source(s), ${videos} video(s)`,
       },
     };
   } catch (error) {

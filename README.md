@@ -182,6 +182,8 @@ other commands are `markdown-stats`, `reorganize` and `doctor`; run
 
 The commands read `youtube_to_markdown.yaml` from the current directory; override
 it with `--config` or `YT_TO_MD_CONFIG`. It holds the settings and the sources.
+You can keep the sources in this file or split them with `include`, see
+[Split the configuration across files](#split-the-configuration-across-files).
 Settings resolve in this order: command-line flags, then `YT_TO_MD_*` environment
 variables, then the settings written in the YAML file, then the built-in
 defaults. The API key stays a secret: `--api-key` or `OPENAI_API_KEY`. The
@@ -233,6 +235,64 @@ It is a relative path, so it stays inside `contents_path`; a source without
 `folder_slug` keeps its files at the root of `contents_path`. The reserved name
 `_orphans` is rejected. Change it whenever you like, then run
 `youtube-to-markdown reorganize` to move the existing files.
+
+## Split the configuration across files
+
+`include` keeps one file per source instead of one file for everything. List the
+files at the root of the configuration:
+
+```yaml
+x_opencode_session: "youtube-to-markdown/0.1"
+model_id: "mimo-v2.5"
+openaiapi_endpoint: "https://opencode.ai/zen/go/v1/chat/completions"
+
+include:
+  - feeds/science-4-all.yaml
+  - feeds/mr-phi.yaml
+feed: []
+```
+
+An included file holds a list of sources:
+
+```yaml
+- title: Science4All
+  folder_slug: science-4-all
+  url: https://www.youtube.com/@le_science4all
+  videos:
+    - title:
+        fr: Pourquoi π est-il si fou ? Relativité 1
+      date: 2016-02-12
+      url: https://www.youtube.com/watch?v=PxRPpdzmbUQ
+```
+
+A path is relative to the file that declares it; an absolute path also works.
+An included file may hold `feed:` instead of a bare list, and may declare its
+own `include:` to share a fragment:
+
+```yaml
+include:
+  - ../shared/playlists.yaml
+feed:
+  - title: Contre-histoire de la philosophie, vol. 9
+    url: https://www.youtube.com/playlist?list=OLAK5uy_lEyjyS840R2OkHNVgOt1fGjPzeBTs1xKI
+    videos: []
+```
+
+A path can be a glob, such as `feeds/*.yaml`. A glob is expanded in file-name
+order. Includes expand where they are declared, before the `feed` entries of the
+same file. A glob that matches nothing is an error, so a typo does not silently
+give an empty feed. Including the same file twice, an include cycle, and the same
+source URL in two files are errors too.
+
+The settings stay in the root file. An included file holds sources only: any
+other key is an error, so a write never drops content that the tool does not
+manage.
+
+`extract-video-metadata` writes the video lists back to the file that holds each
+source. It replaces the `videos` nodes and fills a missing source `title`; the
+comments and the `include` lines stay in place. A file whose sources did not
+change is not rewritten. The same applies to a single-file configuration, whose
+comments now survive a run.
 
 ## Playlists
 

@@ -1,5 +1,4 @@
-import { writeFile } from "node:fs/promises";
-import { stringify } from "yaml";
+import { saveConfig } from "./config.js";
 import { formatDuration, progressLine } from "./progress.js";
 import { runYtDlp } from "./ytdlp.js";
 
@@ -271,7 +270,7 @@ export async function runExtract({
     );
   }
 
-  await writeFile(path, stringify(config, { lineWidth: 0 }));
+  saveConfig(path, config);
 
   console.error(
     `summary: ${count(sourceCount, "source")}, ${count(videoCount, "video")}, ${formatDuration(performance.now() - startedAt)} elapsed`,
