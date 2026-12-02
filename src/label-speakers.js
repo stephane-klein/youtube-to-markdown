@@ -23,6 +23,7 @@ import {
   splitMarkdownUnits,
 } from "./markdown-units.js";
 import { loadPricing } from "./pricing.js";
+import { formatSpan } from "./progress.js";
 import {
   assertTextPreserved,
   cueHints,
@@ -411,6 +412,11 @@ export async function runLabelSpeakers({
           return;
         }
 
+        const jobStartedAt = new Date();
+        const jobStartedMark = performance.now();
+        const jobSpan = () =>
+          formatSpan(jobStartedAt, new Date(), performance.now() - jobStartedMark);
+
         try {
           const cueText = cueHints(
             parseVttCues(await readFile(job.vtt, "utf8")),
@@ -458,9 +464,14 @@ export async function runLabelSpeakers({
           await mkdir(dirname(labeled), { recursive: true });
           await writeFile(labeled, content);
           stats.labeled++;
-          task.output = `labelled  ${name}  ${
-            metricsLine(modelId, result.usage, result.elapsed, result.cost)
-          }`;
+          const metrics = metricsLine(
+            modelId,
+            result.usage,
+            result.elapsed,
+            result.cost,
+            jobSpan(),
+          );
+          task.output = `labelled  ${name}  ${metrics}`;
         } catch (error) {
           stats.errors++;
           if (error.usage) {
@@ -471,9 +482,10 @@ export async function runLabelSpeakers({
             else stats.totalCost += error.cost ?? 0;
           }
           stats.failures.push({ name, reason: error.message });
-          task.output = error.code === "OUTPUT_LIMIT"
-            ? `error (output limit reached; see failures)  ${name}`
-            : `error (${error.message})  ${name}`;
+          const reason = error.code === "OUTPUT_LIMIT"
+            ? "output limit reached; see failures"
+            : error.message;
+          task.output = `error (${reason})  ${name}  ${jobSpan()}`;
         } finally {
           const done = stats.already + stats.labeled;
           task.title = `Label speakers (${done}/${items.length + stats.already}${already})`;

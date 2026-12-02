@@ -517,7 +517,8 @@ $ youtube-to-markdown generate-markdown
   › downloaded  2017-08-04_nietzsche-la-morale-des-winners-genealogie-de-la-morale-1-2.fr.md
   › skipped (no transcript)  2017-06-26_favoriser-l-honnetete-democratie-18.fr.md
 ✔ Generate markdown (73/74, 37 already)
-  › generated [source: vtt]  2017-10-13_le-scepticisme-le-trilemme-d-agrippa-grain-de-philo-14-ep-2.fr.md  mimo-v2.5  llm 87.1s  4428 in / 3262 out  ~$0.000927
+  › 10:31:12  generating [source: vtt]  2017-10-13_le-scepticisme-le-trilemme-d-agrippa-grain-de-philo-14-ep-2.fr.md
+  › generated [source: vtt]  2017-10-13_le-scepticisme-le-trilemme-d-agrippa-grain-de-philo-14-ep-2.fr.md  mimo-v2.5  10:31:12→10:32:39 (87.1s)  llm 87.1s  4428 in / 3262 out  ~$0.000927
   …
 summary: 36 generated, 37 already generated, 1 skipped, 0 error
 total: 3135.6s, 159408 in / 117432 out, ~$0.033372
@@ -526,6 +527,13 @@ total: 3135.6s, 159408 in / 117432 out, ~$0.033372
 The startup line counts the transcript sources. Every generation progress line
 carries `[source: vtt]`, `[source: pdf]` or `[source: html]`, so a long
 generation says whether it reads a VTT, a PDF or an HTML page.
+
+The first line of a document starts with its local start time, for example
+`10:31:12`. The `generated` line shows the same start time, the end time and
+the total duration, for example `10:31:12→10:32:39 (87.1s)`. This total covers
+the transcript read, the retries and the wait for the rate limiter. The
+`llm 87.1s` value is the time spent in the main LLM calls, not the wall-clock
+total.
 
 The command sends each transcript to an LLM through ai-sdk, configured with the
 API key (`OPENAI_API_KEY` or `--api-key`), the model (`YT_TO_MD_MODEL_ID` or

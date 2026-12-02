@@ -277,6 +277,20 @@ test("metricsLine reports reasoning tokens when present", () => {
   assert.match(line, /llm 1\.3s/);
 });
 
+test("metricsLine puts the timing after the model", () => {
+  const line = metricsLine(
+    "model",
+    usage(100, 50, 0, 10),
+    87.1,
+    0.001,
+    "10:31:12→10:32:39 (87.1s)",
+  );
+  assert.match(
+    line,
+    /^model {2}10:31:12→10:32:39 \(87\.1s\) {2}llm 87\.1s/,
+  );
+});
+
 const apiError = ({ status, body, message = "request failed" }) =>
   new APICallError({
     message,

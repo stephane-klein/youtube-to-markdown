@@ -13,6 +13,18 @@ export function formatDuration(ms) {
   return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+export function formatClock(date = new Date()) {
+  const hours = String(date.getHours()).padStart(2, "0");
+  const minutes = String(date.getMinutes()).padStart(2, "0");
+  const seconds = String(date.getSeconds()).padStart(2, "0");
+  return `${hours}:${minutes}:${seconds}`;
+}
+
+export function formatSpan(startedAt, finishedAt, elapsedMs) {
+  const value = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  return `${formatClock(startedAt)}→${formatClock(finishedAt)} (${(value / 1000).toFixed(1)}s)`;
+}
+
 export function progressStats({ done, total, startedAt, now = performance.now() }) {
   const elapsed = Math.max(0, now - startedAt);
   const completed = Math.min(Math.max(done, 0), Math.max(total, 0));
