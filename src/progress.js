@@ -34,6 +34,21 @@ export function progressStats({ done, total, startedAt, now = performance.now() 
   return { elapsed, eta: (elapsed * (total - completed)) / completed };
 }
 
+export function etaLabel({
+  done,
+  total,
+  startedAt,
+  concurrency,
+  now = performance.now(),
+}) {
+  if (done < Math.min(concurrency, total)) return "";
+
+  const { eta } = progressStats({ done, total, startedAt, now });
+  if (eta === null || eta <= 0) return "";
+
+  return `~${formatDuration(eta)} left`;
+}
+
 export function progressLine({ label, done, total, startedAt, now }) {
   const { elapsed, eta } = progressStats({ done, total, startedAt, now });
   const parts = [`  ${label} ${done}/${total}`, `${formatDuration(elapsed)} elapsed`];

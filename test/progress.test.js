@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  etaLabel,
   formatClock,
   formatDuration,
   formatSpan,
@@ -44,6 +45,55 @@ test("progressStats extrapolates the remaining time linearly", () => {
   assert.deepEqual(
     progressStats({ done: 0, total: 200, startedAt: 0, now: 10000 }),
     { elapsed: 10000, eta: null },
+  );
+});
+
+test("etaLabel waits for the first full batch", () => {
+  assert.equal(
+    etaLabel({
+      done: 5,
+      total: 147,
+      startedAt: 0,
+      concurrency: 6,
+      now: 100000,
+    }),
+    "",
+  );
+});
+
+test("etaLabel estimates the remaining time after the first batch", () => {
+  assert.equal(
+    etaLabel({
+      done: 6,
+      total: 147,
+      startedAt: 0,
+      concurrency: 6,
+      now: 100000,
+    }),
+    "~39m 10s left",
+  );
+});
+
+test("etaLabel hides the estimate when the work is done", () => {
+  assert.equal(
+    etaLabel({
+      done: 147,
+      total: 147,
+      startedAt: 0,
+      concurrency: 6,
+      now: 3000000,
+    }),
+    "",
+  );
+  assert.equal(
+    etaLabel({
+      done: 1,
+      total: 1,
+      startedAt: 0,
+      concurrency: 6,
+      now: 100000,
+    }),
+    "",
   );
 });
 

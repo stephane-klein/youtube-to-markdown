@@ -535,6 +535,12 @@ the transcript read, the retries and the wait for the rate limiter. The
 `llm 87.1s` value is the time spent in the main LLM calls, not the wall-clock
 total.
 
+While the `Generate markdown` phase runs, its title also shows an estimate of
+the remaining time, for example `~10m 50s left`. The estimate uses the number
+of finished documents and the elapsed time. It appears after the first batch
+of documents and updates after each document. It is approximate, because
+documents take different times.
+
 The command sends each transcript to an LLM through ai-sdk, configured with the
 API key (`OPENAI_API_KEY` or `--api-key`), the model (`YT_TO_MD_MODEL_ID` or
 `--model`) and the endpoint (`YT_TO_MD_OPENAIAPI_ENDPOINT` or `--endpoint`), and

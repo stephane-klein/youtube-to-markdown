@@ -26,7 +26,7 @@ import {
 } from "./html.js";
 import { extractPdfText } from "./pdf.js";
 import { loadPricing } from "./pricing.js";
-import { formatClock, formatSpan } from "./progress.js";
+import { etaLabel, formatClock, formatSpan } from "./progress.js";
 import { vttToText } from "./vtt-cues.js";
 import {
   DEFAULT_DIR,
@@ -1291,6 +1291,8 @@ export async function runGenerateMarkdown({
         return;
       }
 
+      const generateStartedAt = performance.now();
+      let generateDone = 0;
       const already = stats.already > 0 ? `, ${stats.already} already` : "";
       task.title =
         `Generate markdown (${stats.already}/${jobs.length}${already})`;
@@ -1594,8 +1596,17 @@ export async function runGenerateMarkdown({
           stats.failures.push({ name, source, reason: error.message });
           task.output = `error (${error.message})  ${sourceTag} ${name}  ${jobSpan()}`;
         } finally {
+          generateDone++;
           const upToDate = stats.already + stats.generated;
-          task.title = `Generate markdown (${upToDate}/${jobs.length}${already})`;
+          const eta = etaLabel({
+            done: generateDone,
+            total: items.length,
+            startedAt: generateStartedAt,
+            concurrency: llmConcurrency,
+          });
+          task.title =
+            `Generate markdown (${upToDate}/${jobs.length}${already})` +
+            (eta ? `  ${eta}` : "");
         }
       });
     },
