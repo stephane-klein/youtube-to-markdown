@@ -87,7 +87,8 @@ const cli = yargs(hideBin(process.argv))
     (yargs) =>
       yargs
         .option("force-dates", {
-          describe: "Fetch every upload date again, ignoring the known ones",
+          describe:
+            "Fetch every upload date and duration again, ignoring the known ones",
           type: "boolean",
           default: false,
         }),
@@ -160,6 +161,13 @@ const cli = yargs(hideBin(process.argv))
           type: "boolean",
           default: false,
         })
+        .option("frontmatter-only", {
+          describe:
+            "Update the video duration in the frontmatter of existing " +
+            "Markdown files without calling the LLM",
+          type: "boolean",
+          default: false,
+        })
         .option("label-uncertain", {
           describe: "Label files whose dialogue detection is inconclusive",
           type: "boolean",
@@ -175,7 +183,9 @@ const cli = yargs(hideBin(process.argv))
         force: argv.force,
         labelUncertain: argv.labelUncertain,
         debugLlm: argv.debugLlm,
+        frontmatterOnly: argv.frontmatterOnly,
       });
+      if (argv.frontmatterOnly) return;
       await runLabelSpeakers({
         feed,
         ...settings,

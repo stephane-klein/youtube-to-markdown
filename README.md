@@ -120,10 +120,10 @@ feed:
     videos: []
 ```
 
-Only the `url` is required: `extract-video-metadata` fills the titles, the dates
-and the video lists. `model_id` and `openaiapi_endpoint` are not specific to
-OpenCode Go — point them at any OpenAI-compatible provider. The other settings
-are documented below.
+Only the `url` is required: `extract-video-metadata` fills the titles, the
+dates, the durations and the video lists. `model_id` and `openaiapi_endpoint`
+are not specific to OpenCode Go — point them at any OpenAI-compatible provider.
+The other settings are documented below.
 
 **2. Store your API key** in `.secret.sh` and source it. Write it with your editor
 so the key never lands in your shell history:
@@ -161,18 +161,20 @@ can gate a CI job.
 ```sh
 $ youtube-to-markdown extract-video-metadata
 → https://www.youtube.com/@le_science4all
-  exact dates 50/2217  2.4s elapsed  ~1m 44s left
-  exact dates 100/2217  4.8s elapsed  ~1m 42s left
-  exact dates 2217/2217  1m 46s elapsed
+  exact metadata 50/2217  2.4s elapsed  ~1m 44s left
+  exact metadata 100/2217  4.8s elapsed  ~1m 42s left
+  exact metadata 2217/2217  1m 46s elapsed
   done in 1m 46s
 → https://www.youtube.com/@MonsieurPhi
   done in 12.3s
 summary: 2 sources, 2678 videos, 2m 05s elapsed
 ```
 
-The command is idempotent: a new run only adds the missing videos. YouTube
-Shorts are never added; a short already present in the file is removed on the
-next run.
+The command is idempotent: a new run only adds the missing videos. It also fills
+a missing duration for a video already in the file. The duration comes from the
+playlist listing, which the command already reads, so in the common case the
+backfill does not download each video's metadata again. YouTube Shorts are never
+added; a short already present in the file is removed on the next run.
 
 **5. Generate the Markdown** with `download-vtt`, then `generate-markdown`. The
 other commands are `markdown-stats`, `reorganize` and `doctor`; run
@@ -215,6 +217,7 @@ feed:
           fr: Pourquoi π est-il si fou ? Relativité 1
           en: Why is π so crazy? Relativity 1
         date: 2016-02-12
+        duration: 460
         url: https://www.youtube.com/watch?v=PxRPpdzmbUQ
   - title: MrPhi
     url: https://www.youtube.com/@MonsieurPhi
@@ -235,6 +238,11 @@ It is a relative path, so it stays inside `contents_path`; a source without
 `folder_slug` keeps its files at the root of `contents_path`. The reserved name
 `_orphans` is rejected. Change it whenever you like, then run
 `youtube-to-markdown reorganize` to move the existing files.
+
+`extract-video-metadata` fills the `date` and `duration` of each video. `date` is
+the upload date in ISO form and `duration` is the video length in seconds. For a
+playlist it also fills `index`. Do not edit these fields by hand: the next run
+rewrites them.
 
 ## Split the configuration across files
 
@@ -262,6 +270,7 @@ An included file holds a list of sources:
     - title:
         fr: Pourquoi π est-il si fou ? Relativité 1
       date: 2016-02-12
+      duration: 460
       url: https://www.youtube.com/watch?v=PxRPpdzmbUQ
 ```
 
@@ -325,6 +334,7 @@ I mark the videos I want as transcripts with a `download_vtt` field:
       fr: Pourquoi π est-il si fou ? Relativité 1
       en: Why is π so crazy? Relativity 1
     date: 2016-02-12
+    duration: 460
     url: https://www.youtube.com/watch?v=PxRPpdzmbUQ
     download_vtt:
       fr: true
@@ -657,6 +667,7 @@ generated_at: 2026-09-19T10:12:33.456Z
 authors:
   - Lê Nguyên Hoang
 original_published_date: 2016-02-12
+video_duration_seconds: 460
 likely_dialogue: false
 llm:
   model: mimo-v2.5
@@ -679,15 +690,28 @@ llm:
 `authors` copies the `authors` list of the feed entry and stays `[]` when the
 entry has none; a video can override it with its own `authors` field.
 `original_published_date` is the video's `date` from the feed.
-`video_title` is the original video title in the file's language,
-`generated_at` is the UTC time of the generation and `likely_dialogue` records
-whether the text looks like a dialogue between two or more people (`null` when
-the detection was inconclusive). `pricing.source` names the
-catalog the rates came from and `pricing.peak` tells whether the peak rate
-applied to the first call (`null` when the source has no peak/off-peak pricing).
+`video_duration_seconds` is the video's `duration` from the feed, in seconds;
+the field is omitted when the feed has no duration. `video_title` is the
+original video title in the file's language, `generated_at` is the UTC time of
+the generation and `likely_dialogue` records whether the text looks like a
+dialogue between two or more people (`null` when the detection was
+inconclusive). `pricing.source` names the catalog the rates came from and
+`pricing.peak` tells whether the peak rate applied to the first call (`null`
+when the source has no peak/off-peak pricing).
+
 Existing files are left untouched: run `youtube-to-markdown generate-markdown
 --force` to regenerate every file, which is also the way to add the frontmatter
-to files generated before it existed.
+to files generated before it existed. To add the video duration to existing
+files without calling the LLM, run:
+
+```sh
+$ youtube-to-markdown generate-markdown --frontmatter-only
+```
+
+This mode reads the `duration` of each video in the configuration, updates
+`video_duration_seconds` in the frontmatter, and leaves the body and the other
+fields as they are. It also updates the `.dialogue.md` file when it exists. Run
+`extract-video-metadata` first when the configuration has no duration yet.
 
 ### Pricing
 

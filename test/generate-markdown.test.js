@@ -31,6 +31,8 @@ import {
   sourceSummary,
   sumUsage,
   summaryMarkers,
+  updateFrontmatterDuration,
+  videoDuration,
 } from "../src/generate-markdown.js";
 
 const usage = (input, output, cached = 0, reasoning = 0) => ({
@@ -438,6 +440,125 @@ test("frontmatter writes an empty authors list when none is set", () => {
   );
   assert.match(output, /^authors: \[\]$/m);
   assert.equal(output.includes("original_published_date"), false);
+});
+
+test("videoDuration accepts a number or a numeric string and rounds", () => {
+  assert.equal(videoDuration(460), 460);
+  assert.equal(videoDuration("460"), 460);
+  assert.equal(videoDuration(460.6), 461);
+});
+
+test("videoDuration ignores an empty or invalid value", () => {
+  assert.equal(videoDuration(undefined), undefined);
+  assert.equal(videoDuration(null), undefined);
+  assert.equal(videoDuration(""), undefined);
+  assert.equal(videoDuration("NA"), undefined);
+  assert.equal(videoDuration(0), undefined);
+  assert.equal(videoDuration(-5), undefined);
+});
+
+test("frontmatter records the video duration", () => {
+  const output = frontmatter(
+    {
+      url: "https://example.com/video",
+      titles: { fr: "Title" },
+      lang: "fr",
+      publishedDate: "2016-07-14",
+      videoDuration: 460,
+    },
+    {
+      modelId: "mimo-v2.5",
+      usage: usage(10, 5),
+      elapsed: 1.2,
+      cost: 0.001,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      price: null,
+      chunks: 1,
+      likelyDialogue: false,
+    },
+  );
+  assert.match(output, /^video_duration_seconds: 460$/m);
+  assert.ok(
+    output.indexOf("original_published_date:") <
+      output.indexOf("video_duration_seconds:"),
+  );
+});
+
+test("frontmatter omits the video duration when it is unknown", () => {
+  const output = frontmatter(
+    { url: "https://example.com/video", titles: { fr: "Title" }, lang: "fr" },
+    {
+      modelId: "mimo-v2.5",
+      usage: usage(10, 5),
+      elapsed: 1.2,
+      cost: 0.001,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      price: null,
+      chunks: 1,
+      likelyDialogue: false,
+    },
+  );
+  assert.equal(output.includes("video_duration_seconds"), false);
+});
+
+test("updateFrontmatterDuration adds the duration and keeps the body", () => {
+  const source =
+    "---\nsource_url: https://example.com/video\nvideo_title: Title\n" +
+    "original_published_date: 2016-07-14\nllm:\n  model: test\n---\n\n" +
+    "# Title\n\nBody text.\n";
+  const result = updateFrontmatterDuration(source, 460);
+  assert.equal(result.changed, true);
+  assert.match(result.source, /^video_duration_seconds: 460$/m);
+  assert.match(result.source, /^original_published_date: 2016-07-14$/m);
+  assert.match(result.source, /^llm:\n {2}model: test$/m);
+  assert.ok(
+    result.source.indexOf("original_published_date:") <
+      result.source.indexOf("video_duration_seconds:"),
+  );
+  assert.ok(
+    result.source.indexOf("video_duration_seconds:") <
+      result.source.indexOf("llm:"),
+  );
+  assert.ok(result.source.endsWith("\n\n# Title\n\nBody text.\n"));
+});
+
+test("updateFrontmatterDuration replaces an existing value", () => {
+  const source =
+    "---\nvideo_duration_seconds: 12\n---\n\n# Title\n";
+  const result = updateFrontmatterDuration(source, 460);
+  assert.equal(result.changed, true);
+  assert.match(result.source, /^video_duration_seconds: 460$/m);
+  assert.equal(result.source.includes("video_duration_seconds: 12"), false);
+});
+
+test("updateFrontmatterDuration leaves an up-to-date file unchanged", () => {
+  const source =
+    "---\nvideo_duration_seconds: 460\n---\n\n# Title\n";
+  const result = updateFrontmatterDuration(source, 460);
+  assert.equal(result.changed, false);
+  assert.equal(result.source, source);
+});
+
+test("updateFrontmatterDuration skips a file without frontmatter", () => {
+  const result = updateFrontmatterDuration("# Title\n", 460);
+  assert.equal(result.changed, false);
+  assert.equal(result.reason, "no frontmatter");
+});
+
+test("updateFrontmatterDuration skips a frontmatter that is not a mapping", () => {
+  const source = "---\njust a string\n---\n\n# Title\n";
+  const result = updateFrontmatterDuration(source, 460);
+  assert.equal(result.changed, false);
+  assert.equal(result.reason, "invalid frontmatter");
+});
+
+test("updateFrontmatterDuration skips a missing duration", () => {
+  const source = "---\nvideo_title: Title\n---\n\n# Title\n";
+  const result = updateFrontmatterDuration(source, undefined);
+  assert.equal(result.changed, false);
+  assert.equal(result.reason, "no duration");
 });
 
 test("frontmatter records a PDF transcript source", () => {

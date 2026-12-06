@@ -11,6 +11,20 @@ const toIso = (raw) =>
     ? `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`
     : "";
 
+const toSeconds = (raw) => {
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : undefined;
+};
+
+export function parseMetadataLine(line) {
+  const [id, rawDate, rawDuration] = line.split("|");
+  return {
+    id: id ?? "",
+    date: toIso(rawDate ?? ""),
+    duration: toSeconds(rawDuration),
+  };
+}
+
 async function ytDlp(args, { allowFailure = false, stderr = "inherit" } = {}) {
   const { stdout } = await runYtDlp(args, { stderr, allowFailure });
   return stdout;
@@ -52,7 +66,7 @@ async function listEntries(playlistUrl, lang) {
   const args = [
     "--flat-playlist",
     "-O",
-    '{"id": %(id)j, "titre": %(title)j, "url": %(webpage_url)j, "playlist": %(playlist_title)j, "index": %(playlist_index)j, "channel": "%(channel_id)s"}',
+    '{"id": %(id)j, "titre": %(title)j, "url": %(webpage_url)j, "playlist": %(playlist_title)j, "index": %(playlist_index)j, "duration": %(duration|0)j, "channel": "%(channel_id)s"}',
     "--extractor-args",
     `youtube:lang=${lang}`,
   ];
@@ -90,8 +104,8 @@ async function fetchShortIds(channelId, cache) {
   return ids;
 }
 
-async function fetchExactDates(urls) {
-  const dates = new Map();
+async function fetchExactMetadata(urls) {
+  const metadata = new Map();
   const startedAt = performance.now();
 
   for (let i = 0; i < urls.length; i += DATE_CHUNK) {
@@ -102,21 +116,22 @@ async function fetchExactDates(urls) {
         "--no-playlist",
         "--ignore-errors",
         "--print",
-        "%(id)s|%(upload_date)s",
+        "%(id)s|%(upload_date)s|%(duration)s",
         ...chunk,
       ],
       { allowFailure: true },
     );
 
     for (const line of out.split("\n").filter(Boolean)) {
-      const [id, raw] = line.split("|");
-      const iso = toIso(raw ?? "");
-      if (id && iso) dates.set(id, iso);
+      const { id, date, duration } = parseMetadataLine(line);
+      if (id && (date || duration !== undefined)) {
+        metadata.set(id, { date, duration });
+      }
     }
 
     console.error(
       progressLine({
-        label: "exact dates",
+        label: "exact metadata",
         done: Math.min(i + DATE_CHUNK, urls.length),
         total: urls.length,
         startedAt,
@@ -124,10 +139,10 @@ async function fetchExactDates(urls) {
     );
   }
 
-  return dates;
+  return metadata;
 }
 
-async function fetchVideos(sourceUrl, knownDates, shortsCache) {
+async function fetchVideos(sourceUrl, knownMetadata, shortsCache) {
   const playlist = isPlaylistUrl(sourceUrl);
   const channelId = playlist ? "" : await channelIdOf(sourceUrl);
   const playlistUrl = playlist ? sourceUrl : uploadsPlaylistUrl(channelId);
@@ -159,6 +174,9 @@ async function fetchVideos(sourceUrl, knownDates, shortsCache) {
             : { fr: frTitle || enTitle },
         url: entry.url,
       };
+      if (Number.isFinite(entry.duration) && entry.duration > 0) {
+        video.duration = Math.round(entry.duration);
+      }
       if (playlist && Number.isInteger(entry.index)) video.index = entry.index;
       return video;
     });
@@ -167,13 +185,20 @@ async function fetchVideos(sourceUrl, knownDates, shortsCache) {
   if (skipped > 0) console.error(`  ${count(skipped, "short")} skipped`);
 
   const missing = videos
-    .filter((video) => !knownDates.has(videoId(video.url)))
+    .filter((video) => {
+      const previous = knownMetadata.get(videoId(video.url));
+      const duration = previous?.duration ?? video.duration;
+      return !previous?.date || duration === undefined;
+    })
     .map((video) => video.url);
-  const fetched = await fetchExactDates(missing);
+  const fetched = await fetchExactMetadata(missing);
 
   for (const video of videos) {
     const id = videoId(video.url);
-    video.date = knownDates.get(id) ?? fetched.get(id) ?? "";
+    const previous = knownMetadata.get(id);
+    const fresh = fetched.get(id);
+    video.date = previous?.date || fresh?.date || "";
+    video.duration = previous?.duration ?? fresh?.duration ?? video.duration;
   }
 
   const ordered = playlist
@@ -185,7 +210,12 @@ async function fetchVideos(sourceUrl, knownDates, shortsCache) {
     playlist,
     shortIds,
     videos: ordered.map((video) => {
-      const fields = { title: video.title, date: video.date, url: video.url };
+      const fields = {
+        title: video.title,
+        date: video.date,
+        ...(video.duration !== undefined ? { duration: video.duration } : {}),
+        url: video.url,
+      };
       return video.index !== undefined
         ? { index: video.index, ...fields }
         : fields;
@@ -201,7 +231,14 @@ function normalizeEntry(entry) {
   return entry;
 }
 
-const MANAGED_KEYS = new Set(["title", "date", "url", "titre", "index"]);
+const MANAGED_KEYS = new Set([
+  "title",
+  "date",
+  "duration",
+  "url",
+  "titre",
+  "index",
+]);
 
 function userFields(entry) {
   return Object.fromEntries(
@@ -209,14 +246,19 @@ function userFields(entry) {
   );
 }
 
-function mergeVideos(existing, fetched, { sort = true } = {}) {
+export function mergeVideos(existing, fetched, { sort = true } = {}) {
   const existingByUrl = new Map(
     existing.filter((v) => v.url).map((v) => [v.url, v]),
   );
   const merged = fetched.map((video) => {
     const previous = existingByUrl.get(video.url);
     return previous
-      ? { ...video, ...userFields(previous), date: video.date || previous.date }
+      ? {
+          ...video,
+          ...userFields(previous),
+          date: video.date || previous.date,
+          duration: video.duration ?? previous.duration,
+        }
       : video;
   });
   const fetchedUrls = new Set(fetched.map((v) => v.url));
@@ -245,15 +287,28 @@ export async function runExtract({
 
     const channelStartedAt = performance.now();
     const videos = channel.videos ?? [];
-    const knownDates = forceDates
+    const knownMetadata = forceDates
       ? new Map()
       : new Map(
         videos
-          .filter((video) => video.url && video.date)
-          .map((video) => [videoId(video.url), video.date]),
+          .filter((video) => video.url && (video.date || video.duration > 0))
+          .map((video) => [
+            videoId(video.url),
+            {
+              date: typeof video.date === "string" ? video.date : "",
+              duration:
+                Number.isFinite(video.duration) && video.duration > 0
+                  ? video.duration
+                  : undefined,
+            },
+          ]),
       );
     console.error(`→ ${channel.url}`);
-    const fetched = await fetchVideos(channel.url, knownDates, shortsCache);
+    const fetched = await fetchVideos(
+      channel.url,
+      knownMetadata,
+      shortsCache,
+    );
     if (fetched.title && !channel.title) channel.title = fetched.title;
     const merged = mergeVideos(videos, fetched.videos, {
       sort: !fetched.playlist,

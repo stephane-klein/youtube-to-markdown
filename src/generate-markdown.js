@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { APICallError, generateText } from "ai";
 import { Listr, ListrLogger, ProcessOutput } from "listr2";
-import { stringify } from "yaml";
+import { isMap, parseDocument, stringify } from "yaml";
 import {
   chunkTranscript,
   dedupeAdjacentHeadings,
@@ -213,6 +213,15 @@ function jobAuthors(video, channel) {
   return authors;
 }
 
+export function videoDuration(value) {
+  if (typeof value !== "number" && typeof value !== "string") return undefined;
+  if (value === "") return undefined;
+  const duration = Number(value);
+  return Number.isFinite(duration) && duration > 0
+    ? Math.round(duration)
+    : undefined;
+}
+
 export function sourceSummary(jobs = []) {
   const counts = { vtt: 0, pdf: 0, html: 0 };
   for (const job of jobs) {
@@ -251,6 +260,7 @@ function frontmatter(
     generated_at: new Date().toISOString(),
     authors: job.authors ?? [],
     original_published_date: job.publishedDate || undefined,
+    video_duration_seconds: videoDuration(job.videoDuration),
     transcript_source: job.source ?? "vtt",
     ...(job.source === "pdf" ? { transcript_pdf: job.pdf } : {}),
     ...(job.source === "html" ? { transcript_html: job.html } : {}),
@@ -274,6 +284,99 @@ function frontmatter(
   };
 
   return `---\n${stringify(data, { lineWidth: 0 }).trimEnd()}\n---\n\n`;
+}
+
+const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
+
+export function updateFrontmatterDuration(source, duration) {
+  const value = videoDuration(duration);
+  if (value === undefined) {
+    return { source, changed: false, reason: "no duration" };
+  }
+
+  const match = FRONTMATTER.exec(source);
+  if (!match) {
+    return { source, changed: false, reason: "no frontmatter" };
+  }
+
+  const doc = parseDocument(match[1], { prettyErrors: false });
+  if (doc.errors.length > 0 || !isMap(doc.contents)) {
+    return { source, changed: false, reason: "invalid frontmatter" };
+  }
+  if (doc.get("video_duration_seconds") === value) {
+    return { source, changed: false };
+  }
+
+  doc.set("video_duration_seconds", value);
+  const items = doc.contents?.items;
+  if (Array.isArray(items)) {
+    const keyName = (pair) =>
+      typeof pair.key === "string" ? pair.key : pair.key?.value;
+    const dateIndex = items.findIndex(
+      (pair) => keyName(pair) === "original_published_date",
+    );
+    const durationIndex = items.findIndex(
+      (pair) => keyName(pair) === "video_duration_seconds",
+    );
+    if (dateIndex >= 0 && durationIndex > dateIndex + 1) {
+      const [pair] = items.splice(durationIndex, 1);
+      items.splice(dateIndex + 1, 0, pair);
+    }
+  }
+  const yaml = stringify(doc, { lineWidth: 0 }).trimEnd();
+  return {
+    source: `---\n${yaml}\n---\n${source.slice(match[0].length)}`,
+    changed: true,
+  };
+}
+
+async function updateFrontmatterOnly(jobs) {
+  const stats = {
+    updated: 0,
+    unchanged: 0,
+    withoutDuration: 0,
+    noFrontmatter: 0,
+    invalidFrontmatter: 0,
+  };
+
+  for (const job of jobs) {
+    for (const file of [`${job.base}.md`, job.labeled]) {
+      if (!(await exists(file))) continue;
+      const source = await readFile(file, "utf8");
+      const result = updateFrontmatterDuration(source, job.videoDuration);
+      if (result.reason === "no duration") {
+        stats.withoutDuration++;
+      } else if (result.reason === "no frontmatter") {
+        stats.noFrontmatter++;
+      } else if (result.reason === "invalid frontmatter") {
+        stats.invalidFrontmatter++;
+      } else if (result.changed) {
+        await writeFile(file, result.source);
+        stats.updated++;
+      } else {
+        stats.unchanged++;
+      }
+    }
+  }
+
+  const skipped = [];
+  if (stats.withoutDuration > 0) {
+    skipped.push(
+      `${stats.withoutDuration} without duration in the configuration`,
+    );
+  }
+  if (stats.noFrontmatter > 0) {
+    skipped.push(`${stats.noFrontmatter} without frontmatter`);
+  }
+  if (stats.invalidFrontmatter > 0) {
+    skipped.push(`${stats.invalidFrontmatter} with invalid frontmatter`);
+  }
+
+  console.error(
+    `frontmatter: ${stats.updated} file(s) updated, ` +
+      `${stats.unchanged} already up to date` +
+      (skipped.length > 0 ? `, ${skipped.join(", ")}` : ""),
+  );
 }
 
 export function emptyOutputReason({
@@ -1088,25 +1191,11 @@ export async function runGenerateMarkdown({
   reasoning = DEFAULT_REASONING,
   force = false,
   debugLlm = false,
+  frontmatterOnly = false,
   dir = DEFAULT_DIR,
   configDir = process.cwd(),
   fetchImpl,
 } = {}) {
-  const key = apiKey ?? process.env.OPENAI_API_KEY;
-  if (!key) throw new Error("api key is not set (--api-key or OPENAI_API_KEY)");
-  if (!modelId) throw new Error("model is not set (--model)");
-  if (!endpoint) throw new Error("endpoint is not set (--endpoint)");
-
-  const debug = debugLlm === true || /^(1|true|yes|on)$/i.test(`${debugLlm}`);
-  const RETRY_DELAYS = parseRetryDelays(retryDelays);
-  const llmConcurrency = Number(concurrency);
-  const vttConcurrency = Number(ytdlpConcurrency);
-  const limiter = createLimiter(llmConcurrency);
-
-  const model = createModel({ modelId, endpoint, apiKey: key, session: sessionBase });
-
-  await mkdir(dir, { recursive: true });
-
   const jobs = feed.flatMap((channel) =>
     (channel.videos ?? []).flatMap((video) =>
       videoJobs(video, dir, channel.folder_slug)
@@ -1122,6 +1211,7 @@ export async function runGenerateMarkdown({
             ...job,
             authors: jobAuthors(video, channel),
             publishedDate: video.date,
+            videoDuration: video.duration,
             rawDir,
             pageHtml: join(rawDir, "page.html"),
             linkPrefix: relative(configDir, rawDir).split(sep).join("/"),
@@ -1129,6 +1219,26 @@ export async function runGenerateMarkdown({
         }),
     ),
   );
+
+  if (frontmatterOnly) {
+    await updateFrontmatterOnly(jobs);
+    return;
+  }
+
+  const key = apiKey ?? process.env.OPENAI_API_KEY;
+  if (!key) throw new Error("api key is not set (--api-key or OPENAI_API_KEY)");
+  if (!modelId) throw new Error("model is not set (--model)");
+  if (!endpoint) throw new Error("endpoint is not set (--endpoint)");
+
+  const debug = debugLlm === true || /^(1|true|yes|on)$/i.test(`${debugLlm}`);
+  const RETRY_DELAYS = parseRetryDelays(retryDelays);
+  const llmConcurrency = Number(concurrency);
+  const vttConcurrency = Number(ytdlpConcurrency);
+  const limiter = createLimiter(llmConcurrency);
+
+  const model = createModel({ modelId, endpoint, apiKey: key, session: sessionBase });
+
+  await mkdir(dir, { recursive: true });
 
   const summary = sourceSummary(jobs);
   console.error(
