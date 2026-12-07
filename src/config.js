@@ -223,6 +223,8 @@ const YAML_KEYS = {
   maxOutputTokens: "max_output_tokens",
   chunkTargetTokens: "chunk_target_tokens",
   reasoning: "reasoning",
+  timecodes: "timecodes",
+  timecodeInterval: "timecode_interval",
 };
 
 export function settingsFromConfig(config) {
@@ -245,6 +247,8 @@ const ENV = {
   maxOutputTokens: "YT_TO_MD_MAX_OUTPUT_TOKENS",
   chunkTargetTokens: "YT_TO_MD_CHUNK_TARGET_TOKENS",
   reasoning: "YT_TO_MD_REASONING",
+  timecodes: "YT_TO_MD_TIMECODES",
+  timecodeInterval: "YT_TO_MD_TIMECODE_INTERVAL",
   debugLlm: "YT_TO_MD_DEBUG_LLM",
   contentsPath: "YT_TO_MD_CONTENTS_PATH",
 };

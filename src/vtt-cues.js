@@ -55,7 +55,7 @@ export function parseVttCues(vtt) {
   });
 }
 
-function dedupeLines(cues) {
+export function dedupeCues(cues) {
   const out = [];
   for (const cue of cues) {
     for (const raw of cue.lines ?? []) {
@@ -77,7 +77,7 @@ const timestamp = (value) => {
 };
 
 export function cueTranscript(cues, { timestampEvery = 30 } = {}) {
-  const lines = dedupeLines(cues);
+  const lines = dedupeCues(cues);
   const interval = Math.max(1, Number(timestampEvery) || 30);
   let lastStamp = -Infinity;
 
@@ -93,7 +93,7 @@ export function cueTranscript(cues, { timestampEvery = 30 } = {}) {
 }
 
 export function vttToText(vtt) {
-  return dedupeLines(parseVttCues(vtt))
+  return dedupeCues(parseVttCues(vtt))
     .map((line) => line.text)
     .join("\n");
 }
@@ -102,7 +102,7 @@ export function cueHints(
   cues,
   { maxLineChars = 30, timestampEvery = 30 } = {},
 ) {
-  const lines = dedupeLines(cues).filter(
+  const lines = dedupeCues(cues).filter(
     (line) => line.text.length <= maxLineChars,
   );
   const interval = Math.max(1, Number(timestampEvery) || 30);

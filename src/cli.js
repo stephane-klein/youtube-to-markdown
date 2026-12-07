@@ -10,6 +10,7 @@ import {
   resolveContentsDir,
   settingsFromConfig,
 } from "./config.js";
+import { runAddTimecodes } from "./add-timecodes.js";
 import { runExtract } from "./extract-video-metadata.js";
 import { runDownloadVtt } from "./download-vtt.js";
 import { runGenerateMarkdown } from "./generate-markdown.js";
@@ -31,7 +32,14 @@ const SETTING_KEYS = [
   "maxOutputTokens",
   "chunkTargetTokens",
   "reasoning",
+  "timecodes",
+  "timecodeInterval",
 ];
+
+const timecodesEnabled = (value) => {
+  if (value === undefined || value === null || value === "") return true;
+  return !/^(0|false|no|off)$/i.test(`${value}`);
+};
 
 const handle = (run) => async (argv) => {
   try {
@@ -151,6 +159,16 @@ const cli = yargs(hideBin(process.argv))
           describe: "Reasoning effort: provider-default, none, minimal, low, medium, high or xhigh (default: low)",
           type: "string",
         })
+        .option("timecodes", {
+          describe:
+            "Add a timecode to each generated paragraph (default: true)",
+          type: "boolean",
+        })
+        .option("timecode-interval", {
+          describe:
+            "Minimum number of seconds between two timecodes (default: 0)",
+          type: "number",
+        })
         .option("debug-llm", {
           describe: "Print LLM request and response diagnostics",
           type: "boolean",
@@ -175,7 +193,7 @@ const cli = yargs(hideBin(process.argv))
         }),
     handle(async (argv) => {
       const { feed, settings, dir, configDir } = project(argv);
-      await runGenerateMarkdown({
+      const generated = await runGenerateMarkdown({
         feed,
         ...settings,
         dir,
@@ -186,13 +204,20 @@ const cli = yargs(hideBin(process.argv))
         frontmatterOnly: argv.frontmatterOnly,
       });
       if (argv.frontmatterOnly) return;
-      await runLabelSpeakers({
+      const labeled = await runLabelSpeakers({
         feed,
         ...settings,
         dir,
         force: argv.force,
         labelUncertain: argv.labelUncertain,
         debugLlm: argv.debugLlm,
+      });
+      const written = [...(generated?.written ?? []), ...(labeled?.written ?? [])];
+      if (!timecodesEnabled(settings.timecodes) || written.length === 0) return;
+      await runAddTimecodes({
+        jobs: written,
+        dir,
+        interval: settings.timecodeInterval,
       });
     }),
   )
@@ -233,6 +258,16 @@ const cli = yargs(hideBin(process.argv))
           describe: "Reasoning effort: provider-default, none, minimal, low, medium, high or xhigh (default: low)",
           type: "string",
         })
+        .option("timecodes", {
+          describe:
+            "Add a timecode to each paragraph of the labelled files (default: true)",
+          type: "boolean",
+        })
+        .option("timecode-interval", {
+          describe:
+            "Minimum number of seconds between two timecodes (default: 0)",
+          type: "number",
+        })
         .option("debug-llm", {
           describe: "Print LLM request and response diagnostics",
           type: "boolean",
@@ -255,7 +290,7 @@ const cli = yargs(hideBin(process.argv))
         }),
     handle(async (argv) => {
       const { feed, settings, dir } = project(argv);
-      await runLabelSpeakers({
+      const labeled = await runLabelSpeakers({
         feed,
         ...settings,
         dir,
@@ -263,6 +298,13 @@ const cli = yargs(hideBin(process.argv))
         labelUncertain: argv.labelUncertain,
         debugLlm: argv.debugLlm,
         dryRun: argv.dryRun,
+      });
+      const written = labeled?.written ?? [];
+      if (!timecodesEnabled(settings.timecodes) || written.length === 0) return;
+      await runAddTimecodes({
+        jobs: written,
+        dir,
+        interval: settings.timecodeInterval,
       });
     }),
   )
@@ -287,6 +329,31 @@ const cli = yargs(hideBin(process.argv))
     handle(async (argv) => {
       const { feed, dir } = project(argv);
       await runReorganize({ feed, dir, dryRun: argv.dryRun });
+    }),
+  )
+  .command(
+    "add-timecodes",
+    "Add a timecode to each paragraph of the generated Markdown",
+    (yargs) =>
+      yargs
+        .option("timecode-interval", {
+          describe:
+            "Minimum number of seconds between two timecodes (default: 0)",
+          type: "number",
+        })
+        .option("dry-run", {
+          describe: "Show the files that would change without writing",
+          type: "boolean",
+          default: false,
+        }),
+    handle(async (argv) => {
+      const { feed, dir, settings } = project(argv);
+      await runAddTimecodes({
+        feed,
+        dir,
+        interval: settings.timecodeInterval,
+        dryRun: argv.dryRun,
+      });
     }),
   )
   .command(

@@ -328,6 +328,7 @@ export async function runLabelSpeakers({
     }
   }
 
+  const written = [];
   const stats = {
     labeled: 0,
     wouldLabel: 0,
@@ -463,6 +464,7 @@ export async function runLabelSpeakers({
           const content = `${prefix}${separator}${rendered}\n`;
           await mkdir(dirname(labeled), { recursive: true });
           await writeFile(labeled, content);
+          written.push(job);
           stats.labeled++;
           const metrics = metricsLine(
             modelId,
@@ -522,4 +524,5 @@ export async function runLabelSpeakers({
   }
 
   if (stats.errors > 0) process.exitCode = 1;
+  return { written };
 }

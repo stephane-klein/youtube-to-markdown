@@ -1220,9 +1220,11 @@ export async function runGenerateMarkdown({
     ),
   );
 
+  const written = [];
+
   if (frontmatterOnly) {
     await updateFrontmatterOnly(jobs);
-    return;
+    return { written };
   }
 
   const key = apiKey ?? process.env.OPENAI_API_KEY;
@@ -1678,6 +1680,7 @@ export async function runGenerateMarkdown({
             md,
             `${front}# ${job.title}\n\n${finalBody}\n`,
           );
+          written.push(job);
           stats.generated++;
           const dialogueLabel = likelyDialogue === true
             ? "dialogue"
@@ -1754,6 +1757,7 @@ export async function runGenerateMarkdown({
   }
 
   if (stats.errors > 0) process.exitCode = 1;
+  return { written };
 }
 
 export {
