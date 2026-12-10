@@ -125,3 +125,78 @@ test("runGenerateMarkdown rejects a video without a transcript source", async ()
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("runGenerateMarkdown --frontmatter-only sets has_timecodes", async () => {
+  const dir = await tempDir();
+  const withMarkers = join(dir, "2026-01-02_essai.fr.md");
+  const withoutMarkers = join(dir, "2026-01-03_autre.fr.md");
+
+  await writeFile(
+    withMarkers,
+    [
+      "---",
+      "source_url: https://www.youtube.com/watch?v=2zZRFJ1oXHA",
+      "original_published_date: 2026-01-02",
+      "transcript_source: vtt",
+      "---",
+      "",
+      "# Essai",
+      "",
+      "[0:12] Bonjour.",
+      "",
+      "[0:45] Salut.",
+      "",
+    ].join("\n"),
+  );
+  await writeFile(
+    withoutMarkers,
+    [
+      "---",
+      "source_url: https://www.youtube.com/watch?v=PxRPpdzmbUQ",
+      "original_published_date: 2026-01-03",
+      "transcript_source: pdf",
+      "---",
+      "",
+      "# Autre",
+      "",
+      "Un texte sans repère.",
+      "",
+    ].join("\n"),
+  );
+
+  const feed = [
+    {
+      title: "Chaîne",
+      url: "https://www.youtube.com/@chaine",
+      videos: [
+        {
+          title: "Essai",
+          date: "2026-01-02",
+          url: "https://www.youtube.com/watch?v=2zZRFJ1oXHA",
+          duration: 460,
+          download_vtt: { fr: true },
+          generate_markdown: { fr: true },
+        },
+        {
+          title: "Autre",
+          date: "2026-01-03",
+          url: "https://www.youtube.com/watch?v=PxRPpdzmbUQ",
+          transcript_pdf: { fr: "transcript.pdf" },
+          generate_markdown: { fr: true },
+        },
+      ],
+    },
+  ];
+
+  try {
+    await runGenerateMarkdown({ feed, dir, frontmatterOnly: true });
+
+    const first = await readFile(withMarkers, "utf8");
+    const second = await readFile(withoutMarkers, "utf8");
+    assert.match(first, /^has_timecodes: true$/m);
+    assert.match(second, /^has_timecodes: false$/m);
+    assert.match(first, /^video_duration_seconds: 460$/m);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

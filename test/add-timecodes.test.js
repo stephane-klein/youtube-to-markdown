@@ -67,8 +67,10 @@ test("runAddTimecodes updates the flat and dialogue files", async () => {
     const labeled = await readFile(dialogue, "utf8");
     assert.match(flat, /\[0:00\] Bonjour et bienvenue/);
     assert.match(flat, /\[0:04\] Nous allons parler/);
+    assert.match(flat, /^has_timecodes: true$/m);
     assert.match(labeled, /\[0:00\] \*\*Gilles :\*\* Bonjour/);
     assert.match(labeled, /\[0:04\] \*\*Marina :\*\* Nous allons/);
+    assert.match(labeled, /^has_timecodes: true$/m);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

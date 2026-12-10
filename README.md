@@ -717,6 +717,8 @@ authors:
   - Lê Nguyên Hoang
 original_published_date: 2016-02-12
 video_duration_seconds: 460
+transcript_source: vtt
+has_timecodes: true
 likely_dialogue: false
 llm:
   model: mimo-v2.5
@@ -744,7 +746,10 @@ the field is omitted when the feed has no duration. `video_title` is the
 original video title in the file's language, `generated_at` is the UTC time of
 the generation and `likely_dialogue` records whether the text looks like a
 dialogue between two or more people (`null` when the detection was
-inconclusive). `pricing.source` names the catalog the rates came from and
+inconclusive). `transcript_source` names the transcript used (`vtt`, `pdf` or
+`html`). `has_timecodes` is `true` when the body contains at least one timecode
+marker; it is `false` for a source without cue timing or when no paragraph could
+be aligned. `pricing.source` names the catalog the rates came from and
 `pricing.peak` tells whether the peak rate applied to the first call (`null`
 when the source has no peak/off-peak pricing).
 
@@ -758,8 +763,10 @@ $ youtube-to-markdown generate-markdown --frontmatter-only
 ```
 
 This mode reads the `duration` of each video in the configuration, updates
-`video_duration_seconds` in the frontmatter, and leaves the body and the other
-fields as they are. It also updates the `.dialogue.md` file when it exists. Run
+`video_duration_seconds` and `has_timecodes` in the frontmatter, and leaves the
+body and the other fields as they are. It computes `has_timecodes` by scanning
+the body of the flat file and of the `.dialogue.md` file when it exists, so it
+also fixes the field on files generated before it existed. Run
 `extract-video-metadata` first when the configuration has no duration yet.
 
 ### Pricing
@@ -854,7 +861,9 @@ https://www.youtube.com/watch?v=2zZRFJ1oXHA&t=252s
 ```
 
 The command writes the timecodes into the flat `.md` file and into the
-`.dialogue.md` file. It does not change the frontmatter or the headings.
+`.dialogue.md` file. It also sets `has_timecodes` in their frontmatter: `true`
+when the body contains at least one marker, `false` otherwise. It does not
+change the other frontmatter fields or the headings.
 
 Set `timecodes: false` in the YAML file, or pass `--no-timecodes`, to disable
 the automatic pass. `timecode_interval` sets the minimum number of seconds

@@ -146,16 +146,21 @@ export async function runAddTimecodes({
             }
 
             changed = true;
+            const detail = result.fieldChanged
+              ? result.added > 0
+                ? `${result.added} timecode(s), has_timecodes: ${result.hasTimecodes}`
+                : `has_timecodes: ${result.hasTimecodes}`
+              : `${result.added} timecode(s)`;
+
             if (dryRun) {
               stats.updated++;
-              task.output =
-                `would update  ${name}  (${result.added} timecode(s))`;
+              task.output = `would update  ${name}  (${detail})`;
               continue;
             }
 
             await writeFile(file, result.content);
             stats.updated++;
-            task.output = `updated  ${name}  (${result.added} timecode(s))`;
+            task.output = `updated  ${name}  (${detail})`;
           }
         } catch (error) {
           stats.errors++;

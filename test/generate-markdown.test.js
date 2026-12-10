@@ -32,6 +32,7 @@ import {
   sumUsage,
   summaryMarkers,
   updateFrontmatterDuration,
+  updateFrontmatterMetadata,
   videoDuration,
 } from "../src/generate-markdown.js";
 
@@ -788,4 +789,104 @@ test("outputLimitError explains a budget spent entirely on reasoning", () => {
   });
   assert.match(error.message, /wrote no text/);
   assert.match(error.message, /non-reasoning model/);
+});
+
+test("frontmatter records has_timecodes", () => {
+  const output = frontmatter(
+    { url: "https://example.com/video", titles: { fr: "Title" }, lang: "fr" },
+    {
+      modelId: "mimo-v2.5",
+      usage: usage(10, 5),
+      elapsed: 1.2,
+      cost: 0.001,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      price: null,
+      chunks: 1,
+      likelyDialogue: false,
+      hasTimecodes: true,
+    },
+  );
+  assert.match(output, /^transcript_source: vtt$/m);
+  assert.match(output, /^has_timecodes: true$/m);
+  assert.ok(
+    output.indexOf("transcript_source:") < output.indexOf("has_timecodes:"),
+  );
+});
+
+test("frontmatter defaults has_timecodes to false", () => {
+  const output = frontmatter(
+    { url: "https://example.com/video", titles: { fr: "Title" }, lang: "fr" },
+    {
+      modelId: "mimo-v2.5",
+      usage: usage(10, 5),
+      elapsed: 1.2,
+      cost: 0.001,
+      finishReason: "stop",
+      rawFinishReason: "stop",
+      price: null,
+      chunks: 1,
+      likelyDialogue: null,
+    },
+  );
+  assert.match(output, /^has_timecodes: false$/m);
+});
+
+test("updateFrontmatterMetadata adds has_timecodes after transcript_source", () => {
+  const source = [
+    "---",
+    "source_url: https://example.com/video",
+    "transcript_source: vtt",
+    "---",
+    "",
+    "# Title",
+    "",
+    "Body.",
+    "",
+  ].join("\n");
+
+  const result = updateFrontmatterMetadata(source, { hasTimecodes: true });
+  assert.equal(result.changed, true);
+  assert.match(result.source, /^transcript_source: vtt$/m);
+  assert.match(result.source, /^has_timecodes: true$/m);
+  assert.ok(
+    result.source.indexOf("transcript_source:") <
+      result.source.indexOf("has_timecodes:"),
+  );
+
+  const again = updateFrontmatterMetadata(result.source, {
+    hasTimecodes: true,
+  });
+  assert.equal(again.changed, false);
+  assert.equal(again.source, result.source);
+});
+
+test("updateFrontmatterMetadata keeps the duration and the timecode field", () => {
+  const source = [
+    "---",
+    "original_published_date: 2024-07-16",
+    "video_duration_seconds: 8419",
+    "transcript_source: vtt",
+    "---",
+    "",
+    "# Title",
+    "",
+    "Body.",
+    "",
+  ].join("\n");
+
+  const result = updateFrontmatterMetadata(source, {
+    duration: 8419,
+    hasTimecodes: false,
+  });
+  assert.equal(result.changed, true);
+  assert.match(result.source, /^has_timecodes: false$/m);
+  assert.ok(
+    result.source.indexOf("original_published_date:") <
+      result.source.indexOf("video_duration_seconds:"),
+  );
+  assert.ok(
+    result.source.indexOf("transcript_source:") <
+      result.source.indexOf("has_timecodes:"),
+  );
 });

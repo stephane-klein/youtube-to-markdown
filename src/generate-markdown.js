@@ -32,7 +32,8 @@ import {
   feedVideoIds,
   selectJobsByVideoIds,
 } from "./selection.js";
-import { vttToText } from "./vtt-cues.js";
+import { hasTimecodeMarkers } from "./timecodes.js";
+import { splitMarkdown, vttToText } from "./vtt-cues.js";
 import {
   DEFAULT_DIR,
   downloadVtt,
@@ -259,6 +260,7 @@ function frontmatter(
     chunks,
     likelyDialogue,
     speakerNames,
+    hasTimecodes,
   },
 ) {
   const appliedNames =
@@ -273,6 +275,7 @@ function frontmatter(
     original_published_date: job.publishedDate || undefined,
     video_duration_seconds: videoDuration(job.videoDuration),
     transcript_source: job.source ?? "vtt",
+    has_timecodes: hasTimecodes === true,
     ...(job.source === "pdf" ? { transcript_pdf: job.pdf } : {}),
     ...(job.source === "html" ? { transcript_html: job.html } : {}),
     ...(appliedNames ? { speaker_names: appliedNames } : {}),
@@ -299,12 +302,10 @@ function frontmatter(
 
 const FRONTMATTER = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/;
 
-export function updateFrontmatterDuration(source, duration) {
-  const value = videoDuration(duration);
-  if (value === undefined) {
-    return { source, changed: false, reason: "no duration" };
-  }
-
+export function updateFrontmatterMetadata(
+  source,
+  { duration, hasTimecodes } = {},
+) {
   const match = FRONTMATTER.exec(source);
   if (!match) {
     return { source, changed: false, reason: "no frontmatter" };
@@ -314,31 +315,39 @@ export function updateFrontmatterDuration(source, duration) {
   if (doc.errors.length > 0 || !isMap(doc.contents)) {
     return { source, changed: false, reason: "invalid frontmatter" };
   }
-  if (doc.get("video_duration_seconds") === value) {
-    return { source, changed: false };
+
+  const value = videoDuration(duration);
+  if (value !== undefined) doc.set("video_duration_seconds", value);
+  if (hasTimecodes !== undefined) {
+    doc.set("has_timecodes", hasTimecodes === true);
   }
 
-  doc.set("video_duration_seconds", value);
   const items = doc.contents?.items;
   if (Array.isArray(items)) {
     const keyName = (pair) =>
       typeof pair.key === "string" ? pair.key : pair.key?.value;
-    const dateIndex = items.findIndex(
-      (pair) => keyName(pair) === "original_published_date",
-    );
-    const durationIndex = items.findIndex(
-      (pair) => keyName(pair) === "video_duration_seconds",
-    );
-    if (dateIndex >= 0 && durationIndex > dateIndex + 1) {
-      const [pair] = items.splice(durationIndex, 1);
-      items.splice(dateIndex + 1, 0, pair);
-    }
+    const moveAfter = (key, anchor) => {
+      const keyIndex = items.findIndex((pair) => keyName(pair) === key);
+      const anchorIndex = items.findIndex((pair) => keyName(pair) === anchor);
+      if (keyIndex >= 0 && anchorIndex >= 0 && keyIndex > anchorIndex + 1) {
+        const [pair] = items.splice(keyIndex, 1);
+        items.splice(anchorIndex + 1, 0, pair);
+      }
+    };
+    moveAfter("video_duration_seconds", "original_published_date");
+    moveAfter("has_timecodes", "transcript_source");
   }
+
   const yaml = stringify(doc, { lineWidth: 0 }).trimEnd();
-  return {
-    source: `---\n${yaml}\n---\n${source.slice(match[0].length)}`,
-    changed: true,
-  };
+  const next = `---\n${yaml}\n---\n${source.slice(match[0].length)}`;
+  return { source: next, changed: next !== source };
+}
+
+export function updateFrontmatterDuration(source, duration) {
+  if (videoDuration(duration) === undefined) {
+    return { source, changed: false, reason: "no duration" };
+  }
+  return updateFrontmatterMetadata(source, { duration });
 }
 
 async function updateFrontmatterOnly(jobs) {
@@ -354,10 +363,15 @@ async function updateFrontmatterOnly(jobs) {
     for (const file of [`${job.base}.md`, job.labeled]) {
       if (!(await exists(file))) continue;
       const source = await readFile(file, "utf8");
-      const result = updateFrontmatterDuration(source, job.videoDuration);
-      if (result.reason === "no duration") {
+      const hasTimecodes = hasTimecodeMarkers(splitMarkdown(source).body);
+      const result = updateFrontmatterMetadata(source, {
+        duration: job.videoDuration,
+        hasTimecodes,
+      });
+      if (videoDuration(job.videoDuration) === undefined) {
         stats.withoutDuration++;
-      } else if (result.reason === "no frontmatter") {
+      }
+      if (result.reason === "no frontmatter") {
         stats.noFrontmatter++;
       } else if (result.reason === "invalid frontmatter") {
         stats.invalidFrontmatter++;
@@ -1765,6 +1779,7 @@ export async function runGenerateMarkdown({
             chunks,
             likelyDialogue,
             speakerNames,
+            hasTimecodes: hasTimecodeMarkers(finalBody),
           });
           await mkdir(dirname(md), { recursive: true });
           await writeFile(

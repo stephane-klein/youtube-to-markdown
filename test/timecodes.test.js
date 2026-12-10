@@ -192,3 +192,103 @@ test("addTimecodesToMarkdown leaves a matched body without timecodes when the ti
   assert.equal(result.changed, false);
   assert.equal(result.added, 0);
 });
+
+test("addTimecodesToMarkdown writes has_timecodes in the frontmatter", () => {
+  const source = [
+    "---",
+    "source_url: https://www.youtube.com/watch?v=abc",
+    "transcript_source: vtt",
+    "---",
+    "",
+    "# Un titre",
+    "",
+    BODY,
+    "",
+  ].join("\n");
+
+  const result = addTimecodesToMarkdown(source, {
+    timeline: buildTimeline(VTT),
+    wrap: hardWrap,
+  });
+
+  assert.equal(result.hasTimecodes, true);
+  assert.equal(result.fieldChanged, true);
+  assert.match(result.content, /^transcript_source: vtt$/m);
+  assert.match(result.content, /^has_timecodes: true$/m);
+  assert.ok(
+    result.content.indexOf("transcript_source:") <
+      result.content.indexOf("has_timecodes:"),
+  );
+});
+
+test("addTimecodesToMarkdown writes has_timecodes: false without markers", () => {
+  const source = [
+    "---",
+    "source_url: https://www.youtube.com/watch?v=abc",
+    "transcript_source: pdf",
+    "---",
+    "",
+    "# Un titre",
+    "",
+    "Zorglub plane.",
+    "",
+  ].join("\n");
+
+  const result = addTimecodesToMarkdown(source, {
+    timeline: { tokens: [] },
+  });
+
+  assert.equal(result.hasTimecodes, false);
+  assert.equal(result.fieldChanged, true);
+  assert.match(result.content, /^has_timecodes: false$/m);
+});
+
+test("addTimecodesToMarkdown corrects an existing has_timecodes field", () => {
+  const source = [
+    "---",
+    "source_url: https://www.youtube.com/watch?v=abc",
+    "transcript_source: pdf",
+    "has_timecodes: true",
+    "---",
+    "",
+    "# Un titre",
+    "",
+    "Zorglub plane.",
+    "",
+  ].join("\n");
+
+  const result = addTimecodesToMarkdown(source, {
+    timeline: { tokens: [] },
+  });
+
+  assert.equal(result.hasTimecodes, false);
+  assert.equal(result.fieldChanged, true);
+  assert.match(result.content, /^has_timecodes: false$/m);
+  assert.doesNotMatch(result.content, /^has_timecodes: true$/m);
+});
+
+test("addTimecodesToMarkdown keeps the frontmatter idempotent", () => {
+  const source = [
+    "---",
+    "source_url: https://www.youtube.com/watch?v=abc",
+    "transcript_source: vtt",
+    "has_timecodes: true",
+    "---",
+    "",
+    "# Un titre",
+    "",
+    BODY,
+    "",
+  ].join("\n");
+
+  const timeline = buildTimeline(VTT);
+  const first = addTimecodesToMarkdown(source, { timeline, wrap: hardWrap });
+  const second = addTimecodesToMarkdown(first.content, {
+    timeline,
+    wrap: hardWrap,
+  });
+
+  assert.equal(second.changed, false);
+  assert.equal(second.content, first.content);
+  assert.equal(second.fieldChanged, false);
+});

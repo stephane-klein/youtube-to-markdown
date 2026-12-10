@@ -10,6 +10,8 @@ const EXACT_WORDS = 8;
 
 const TIMECODE_PREFIX =
   /^\[\d{1,2}:\d{2}(?::\d{2})?\](?:\([^)\n]*\))?[ \t]+/;
+const TIMECODE_LINE =
+  /^\[\d{1,2}:\d{2}(?::\d{2})?\](?:\([^)\n]*\))?/m;
 const SPEAKER_PREFIX = /^\*\*[^*\n]{1,80}\s?:\*\*[ \t]*/;
 const HEADING = /^#{1,6}\s/;
 const STRUCTURED = /^\s*(?:[-*]|\d+\.|\||>)\s/;
@@ -139,16 +141,59 @@ export function formatTimecode(seconds) {
   return `${minutes}:${String(secs).padStart(2, "0")}`;
 }
 
+export function hasTimecodeMarkers(body) {
+  return TIMECODE_LINE.test(`${body ?? ""}`);
+}
+
+export function setFrontmatterTimecodes(front, hasTimecodes) {
+  if (!front) return { front, changed: false };
+
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(front);
+  if (!match) return { front, changed: false };
+
+  const lines = match[1];
+  const field = `has_timecodes: ${hasTimecodes ? "true" : "false"}`;
+  let next;
+  if (/^has_timecodes:.*$/m.test(lines)) {
+    next = lines.replace(/^has_timecodes:.*$/m, field);
+  } else if (/^transcript_source:.*$/m.test(lines)) {
+    next = lines.replace(
+      /^transcript_source:.*$/m,
+      (line) => `${line}\n${field}`,
+    );
+  } else {
+    next = `${lines}\n${field}`;
+  }
+
+  if (next === lines) return { front, changed: false };
+
+  const tail = match[0].endsWith("\n") ? "\n" : "";
+  return { front: `---\n${next}\n---${tail}`, changed: true };
+}
+
 export function addTimecodesToMarkdown(
   source,
   { timeline, interval = 0, wrap } = {},
 ) {
   const text = `${source ?? ""}`;
+  const { front, title, body } = splitMarkdown(text);
+
   if ((timeline?.tokens ?? []).length === 0) {
-    return { content: text, changed: false, added: 0, total: 0 };
+    const hasTimecodes = hasTimecodeMarkers(body);
+    const field = setFrontmatterTimecodes(front, hasTimecodes);
+    const content = field.changed
+      ? `${field.front}${text.slice(front.length)}`
+      : text;
+    return {
+      content,
+      changed: content !== text,
+      added: 0,
+      total: 0,
+      hasTimecodes,
+      fieldChanged: field.changed,
+    };
   }
 
-  const { front, title, body } = splitMarkdown(text);
   const blocks = splitBlocks(body);
   const anchors = new Map(
     alignBlocks(body, timeline).map(({ index, seconds }) => [index, seconds]),
@@ -174,7 +219,9 @@ export function addTimecodesToMarkdown(
   let nextBody = out.filter(Boolean).join("\n\n");
   if (typeof wrap === "function" && nextBody) nextBody = wrap(nextBody);
 
-  const prefix = `${front}${title}`;
+  const hasTimecodes = hasTimecodeMarkers(nextBody);
+  const field = setFrontmatterTimecodes(front, hasTimecodes);
+  const prefix = `${field.front}${title}`;
   const separator =
     prefix === ""
       ? ""
@@ -184,12 +231,16 @@ export function addTimecodesToMarkdown(
           ? "\n"
           : "\n\n";
   const ending = text.endsWith("\n") ? "\n" : "";
-  const content = nextBody ? `${prefix}${separator}${nextBody}${ending}` : text;
+  const content = nextBody
+    ? `${prefix}${separator}${nextBody}${ending}`
+    : `${field.front}${text.slice(front.length)}`;
 
   return {
     content,
     changed: content !== text,
     added,
     total: anchors.size,
+    hasTimecodes,
+    fieldChanged: field.changed,
   };
 }
