@@ -468,3 +468,81 @@ test("runLabelSpeakers writes the labelled derivative and preserves the base", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("runLabelSpeakers labels only the jobs it receives", async () => {
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+
+  const dir = await mkdtemp(join(tmpdir(), "yt-to-md-label-jobs-"));
+  const date = "2026-10-18";
+  const slug = "essai";
+  const base = join(dir, `${date}_${slug}.fr`);
+  const vtt = `${base}.vtt`;
+  const labeled = `${base}.dialogue.md`;
+
+  await writeFile(
+    `${base}.md`,
+    [
+      "---",
+      "source_url: https://www.youtube.com/watch?v=abcdefghijk",
+      "likely_dialogue: true",
+      "---",
+      "",
+      "# Essai",
+      "",
+      "Bonjour.",
+      "",
+      "Salut.",
+      "",
+    ].join("\n"),
+  );
+  await writeFile(
+    vtt,
+    [
+      "WEBVTT",
+      "",
+      "00:00:00.000 --> 00:00:01.000",
+      "Bonjour.",
+      "",
+      "00:00:01.100 --> 00:00:02.000",
+      "Salut.",
+      "",
+    ].join("\n"),
+  );
+
+  const job = {
+    base,
+    vtt,
+    labeled,
+    url: "https://www.youtube.com/watch?v=abcdefghijk",
+    title: "Essai",
+    lang: "fr",
+    source: "vtt",
+    generate: true,
+    dialogue: true,
+  };
+
+  try {
+    await runLabelSpeakers({
+      jobs: [job],
+      dir,
+      concurrency: 1,
+      generate: async () =>
+        reply(
+          JSON.stringify({
+            turns: [
+              { start: 0, speaker: "A" },
+              { start: 1, speaker: "B" },
+            ],
+          }),
+        ),
+    });
+
+    const content = await readFile(labeled, "utf8");
+    assert.match(content, /\*\*A :\*\* Bonjour\./);
+    assert.match(content, /\*\*B :\*\* Salut\./);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

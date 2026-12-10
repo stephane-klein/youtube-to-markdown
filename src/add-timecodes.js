@@ -2,6 +2,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { relative } from "node:path";
 import { Listr, ListrLogger, ProcessOutput } from "listr2";
 import { hardWrap } from "./generate-markdown.js";
+import {
+  assertVideoIdsInFeed,
+  selectJobsByVideoIds,
+} from "./selection.js";
 import { addTimecodesToMarkdown, buildTimeline } from "./timecodes.js";
 import { DEFAULT_DIR, exists, videoJobs } from "./vtt.js";
 
@@ -31,7 +35,7 @@ function jobsFromFeed(feed, dir) {
   for (const channel of feed ?? []) {
     for (const video of channel.videos ?? []) {
       for (const job of videoJobs(video, dir, channel.folder_slug)) {
-        if (job.generate) jobs.push(job);
+        jobs.push({ ...job, channelTitle: channel.title });
       }
     }
   }
@@ -41,19 +45,44 @@ function jobsFromFeed(feed, dir) {
 export async function runAddTimecodes({
   feed = [],
   jobs = null,
+  videoIds = [],
+  limit = Infinity,
   dir = DEFAULT_DIR,
   interval = 0,
   dryRun = false,
 } = {}) {
+  const fromFeed = !Array.isArray(jobs);
+  let candidates;
+  if (fromFeed) {
+    assertVideoIdsInFeed(feed, videoIds);
+    const matched = selectJobsByVideoIds(jobsFromFeed(feed, dir), videoIds);
+    if (videoIds.length > 0 && matched.length === 0) {
+      throw new Error(
+        `no transcript source for the selected video(s): ${videoIds.join(", ")}`,
+      );
+    }
+    candidates = matched;
+  } else {
+    candidates = jobs;
+  }
+
   const selected = [];
   const seen = new Set();
-  for (const job of jobs ?? jobsFromFeed(feed, dir)) {
+  for (const job of candidates) {
     if (!job || typeof job.base !== "string" || seen.has(job.base)) continue;
+    if (fromFeed && !job.generate) continue;
     seen.add(job.base);
     selected.push(job);
   }
+  if (fromFeed && videoIds.length > 0 && selected.length === 0) {
+    throw new Error(
+      `no generate_markdown for the selected video(s): ${videoIds.join(", ")}`,
+    );
+  }
 
   const gap = Math.max(0, Number(interval) || 0);
+  const maxFiles = Number.isFinite(limit) ? limit : Infinity;
+  const target = Math.min(maxFiles, selected.length);
   const stats = {
     updated: 0,
     unchanged: 0,
@@ -71,10 +100,14 @@ export async function runAddTimecodes({
         return;
       }
 
-      let done = 0;
+      let updatedFiles = 0;
+      task.title = `Add timecodes (0/${target})`;
       for (const job of selected) {
+        if (updatedFiles >= maxFiles) break;
+
         const flat = `${job.base}.md`;
         const flatName = relative(dir, flat);
+        let changed = false;
 
         try {
           if (job.source && job.source !== "vtt") {
@@ -112,6 +145,7 @@ export async function runAddTimecodes({
               continue;
             }
 
+            changed = true;
             if (dryRun) {
               stats.updated++;
               task.output =
@@ -128,8 +162,8 @@ export async function runAddTimecodes({
           stats.failures.push({ name: flatName, reason: error.message });
           task.output = `error (${error.message})  ${flatName}`;
         } finally {
-          done++;
-          task.title = `Add timecodes (${done}/${selected.length})`;
+          if (changed) updatedFiles++;
+          task.title = `Add timecodes (${updatedFiles}/${target})`;
         }
       }
     },

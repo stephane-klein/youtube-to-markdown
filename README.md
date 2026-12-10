@@ -246,6 +246,50 @@ the upload date in ISO form and `duration` is the video length in seconds. For a
 playlist it also fills `index`. Do not edit these fields by hand: the next run
 rewrites them.
 
+## Run a command on selected videos
+
+`generate-markdown`, `label-speakers` and `add-timecodes` accept `--video` to
+target one or more videos by their YouTube URL or video id:
+
+```sh
+$ youtube-to-markdown generate-markdown \
+    --video "https://www.youtube.com/watch?v=2zZRFJ1oXHA" --force
+$ youtube-to-markdown add-timecodes \
+    --video "https://youtu.be/2zZRFJ1oXHA"
+$ youtube-to-markdown add-timecodes --video 2zZRFJ1oXHA
+```
+
+The command extracts the 11-character video id, so the `t`, `list` and `si`
+parameters and the fragment do not matter. A playlist or channel URL is
+rejected. Repeat `--video` to select several videos.
+
+A video must be in the feed. The command stops with `video not found in the
+feed` otherwise. `generate-markdown` and `add-timecodes` also require
+`generate_markdown`; they stop with `no generate_markdown` otherwise. An
+existing Markdown file is not regenerated without `--force`. To label an
+existing file, run `label-speakers --video ...`.
+
+`--limit N` caps the number of Markdown files processed. It counts the work
+done: a Markdown already generated, or already up to date for its timecodes,
+does not consume the limit. `add-timecodes --limit 20` therefore continues with
+the next files on the next run.
+
+`generate-markdown --list` shows the selection and stops before any LLM call:
+
+```text
+$ youtube-to-markdown generate-markdown --video 2zZRFJ1oXHA --list
+1 markdown(s) selected
+  vtt  mr-phi/2021-10-17_un-point-aveugle-moral.fr.md  generate_markdown: yes, markdown: exists, transcript: exists
+```
+
+The listing shows the transcript source, the Markdown path, whether
+`generate_markdown` is set, whether the file exists and whether the transcript
+is present. It does not need the API key.
+
+When `generate-markdown` runs with `--video` or `--limit`, the `Label speakers`
+and `Add timecodes` phases receive the videos generated in the same run. They
+do not touch the rest of the feed.
+
 ## Split the configuration across files
 
 `include` keeps one file per source instead of one file for everything. List the
@@ -833,6 +877,8 @@ $ youtube-to-markdown add-timecodes
 ```
 
 The command reads the local VTT files and calls no LLM, so it costs nothing.
+To update one video, pass `--video <url>`; see
+[Run a command on selected videos](#run-a-command-on-selected-videos).
 `--timecode-interval 30` thins the timecodes on the command line. The command
 skips the files whose source is a PDF or an HTML page: those sources carry no
 cue timing. A paragraph whose opening the model rewrote too much stays without

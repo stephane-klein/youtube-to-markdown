@@ -18,6 +18,7 @@ import { runLabelSpeakers } from "./label-speakers.js";
 import { runMarkdownStats } from "./markdown-stats.js";
 import { runReorganize } from "./organize-files.js";
 import { runDoctor } from "./doctor.js";
+import { parseLimit, parseVideoIds } from "./selection.js";
 
 const { version } = createRequire(import.meta.url)("../package.json");
 
@@ -169,6 +170,22 @@ const cli = yargs(hideBin(process.argv))
             "Minimum number of seconds between two timecodes (default: 0)",
           type: "number",
         })
+        .option("video", {
+          describe:
+            "YouTube video URL or id; repeat for several videos",
+          type: "string",
+          array: true,
+        })
+        .option("limit", {
+          describe: "Maximum number of Markdown files to process",
+          type: "number",
+        })
+        .option("list", {
+          describe:
+            "Show the selected videos and exit before any LLM call",
+          type: "boolean",
+          default: false,
+        })
         .option("debug-llm", {
           describe: "Print LLM request and response diagnostics",
           type: "boolean",
@@ -193,25 +210,36 @@ const cli = yargs(hideBin(process.argv))
         }),
     handle(async (argv) => {
       const { feed, settings, dir, configDir } = project(argv);
+      const videoIds = parseVideoIds(argv.video);
+      const limit = parseLimit(argv.limit);
+      const selected = videoIds.length > 0 || Number.isFinite(limit);
       const generated = await runGenerateMarkdown({
         feed,
         ...settings,
         dir,
         configDir,
+        videoIds,
+        limit,
+        list: argv.list,
         force: argv.force,
         labelUncertain: argv.labelUncertain,
         debugLlm: argv.debugLlm,
         frontmatterOnly: argv.frontmatterOnly,
       });
-      if (argv.frontmatterOnly) return;
-      const labeled = await runLabelSpeakers({
-        feed,
-        ...settings,
-        dir,
-        force: argv.force,
-        labelUncertain: argv.labelUncertain,
-        debugLlm: argv.debugLlm,
-      });
+      if (argv.list || argv.frontmatterOnly) return;
+      const generatedJobs = generated?.written ?? [];
+      const labeled =
+        selected && generatedJobs.length === 0
+          ? { written: [] }
+          : await runLabelSpeakers({
+              feed,
+              ...settings,
+              dir,
+              jobs: selected ? generatedJobs : null,
+              force: argv.force,
+              labelUncertain: argv.labelUncertain,
+              debugLlm: argv.debugLlm,
+            });
       const written = [...(generated?.written ?? []), ...(labeled?.written ?? [])];
       if (!timecodesEnabled(settings.timecodes) || written.length === 0) return;
       await runAddTimecodes({
@@ -268,6 +296,16 @@ const cli = yargs(hideBin(process.argv))
             "Minimum number of seconds between two timecodes (default: 0)",
           type: "number",
         })
+        .option("video", {
+          describe:
+            "YouTube video URL or id; repeat for several videos",
+          type: "string",
+          array: true,
+        })
+        .option("limit", {
+          describe: "Maximum number of Markdown files to process",
+          type: "number",
+        })
         .option("debug-llm", {
           describe: "Print LLM request and response diagnostics",
           type: "boolean",
@@ -294,6 +332,8 @@ const cli = yargs(hideBin(process.argv))
         feed,
         ...settings,
         dir,
+        videoIds: parseVideoIds(argv.video),
+        limit: parseLimit(argv.limit),
         force: argv.force,
         labelUncertain: argv.labelUncertain,
         debugLlm: argv.debugLlm,
@@ -341,6 +381,16 @@ const cli = yargs(hideBin(process.argv))
             "Minimum number of seconds between two timecodes (default: 0)",
           type: "number",
         })
+        .option("video", {
+          describe:
+            "YouTube video URL or id; repeat for several videos",
+          type: "string",
+          array: true,
+        })
+        .option("limit", {
+          describe: "Maximum number of Markdown files to process",
+          type: "number",
+        })
         .option("dry-run", {
           describe: "Show the files that would change without writing",
           type: "boolean",
@@ -351,6 +401,8 @@ const cli = yargs(hideBin(process.argv))
       await runAddTimecodes({
         feed,
         dir,
+        videoIds: parseVideoIds(argv.video),
+        limit: parseLimit(argv.limit),
         interval: settings.timecodeInterval,
         dryRun: argv.dryRun,
       });

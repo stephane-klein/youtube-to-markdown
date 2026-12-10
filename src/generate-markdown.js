@@ -27,6 +27,11 @@ import {
 import { extractPdfText } from "./pdf.js";
 import { loadPricing } from "./pricing.js";
 import { etaLabel, formatClock, formatSpan } from "./progress.js";
+import {
+  assertVideoIdsInFeed,
+  feedVideoIds,
+  selectJobsByVideoIds,
+} from "./selection.js";
 import { vttToText } from "./vtt-cues.js";
 import {
   DEFAULT_DIR,
@@ -141,6 +146,12 @@ const DETECT_SYSTEM = [
 ].join("\n");
 
 const WIDTH = 80;
+
+async function transcriptReady(job, configDir) {
+  if (job.source === "pdf") return exists(resolve(configDir, job.pdf));
+  if (job.source === "html") return exists(job.pageHtml);
+  return exists(job.vtt);
+}
 
 function cachedInputTokens(usage) {
   const details = usage?.inputTokenDetails ?? {};
@@ -1192,35 +1203,98 @@ export async function runGenerateMarkdown({
   force = false,
   debugLlm = false,
   frontmatterOnly = false,
+  videoIds = [],
+  limit = Infinity,
+  list = false,
   dir = DEFAULT_DIR,
   configDir = process.cwd(),
   fetchImpl,
 } = {}) {
-  const jobs = feed.flatMap((channel) =>
+  const candidates = feed.flatMap((channel) =>
     (channel.videos ?? []).flatMap((video) =>
-      videoJobs(video, dir, channel.folder_slug)
-        .filter((job) => job.generate)
-        .map((job) => {
-          const rawDir = join(
-            configDir,
-            "raws",
-            channel.folder_slug ?? "",
-            job.name,
-          );
-          return {
-            ...job,
-            authors: jobAuthors(video, channel),
-            publishedDate: video.date,
-            videoDuration: video.duration,
-            rawDir,
-            pageHtml: join(rawDir, "page.html"),
-            linkPrefix: relative(configDir, rawDir).split(sep).join("/"),
-          };
-        }),
+      videoJobs(video, dir, channel.folder_slug).map((job) => {
+        const rawDir = join(
+          configDir,
+          "raws",
+          channel.folder_slug ?? "",
+          job.name,
+        );
+        return {
+          ...job,
+          channelTitle: channel.title,
+          authors: jobAuthors(video, channel),
+          publishedDate: video.date,
+          videoDuration: video.duration,
+          rawDir,
+          pageHtml: join(rawDir, "page.html"),
+          linkPrefix: relative(configDir, rawDir).split(sep).join("/"),
+        };
+      }),
     ),
   );
 
+  const selected = selectJobsByVideoIds(candidates, videoIds);
   const written = [];
+
+  if (list) {
+    const known = feedVideoIds(feed);
+    console.error(
+      videoIds.length > 0
+        ? `${selected.length} markdown(s) selected`
+        : `${selected.length} markdown(s) in the feed`,
+    );
+    for (const id of videoIds) {
+      if (!known.has(id)) console.error(`  not in the feed: ${id}`);
+    }
+
+    let shown = selected;
+    if (Number.isFinite(limit)) {
+      const listCandidates = [];
+      for (const job of selected) {
+        if (!job.generate) continue;
+        if (!force && (await exists(`${job.base}.md`))) continue;
+        listCandidates.push(job);
+      }
+      const ready = [];
+      const waiting = [];
+      for (const job of listCandidates) {
+        if (await transcriptReady(job, configDir)) ready.push(job);
+        else waiting.push(job);
+      }
+      shown = [...ready, ...waiting].slice(0, limit);
+      console.error(`${shown.length} markdown(s) would run (--limit ${limit})`);
+    }
+
+    for (const job of shown) {
+      const md = `${job.base}.md`;
+      const status = (await exists(md)) ? "exists" : "missing";
+      const transcript = (await transcriptReady(job, configDir))
+        ? "exists"
+        : "missing";
+      console.error(
+        `  ${job.source.padEnd(3)}  ${relative(dir, md)}  ` +
+          `generate_markdown: ${job.generate ? "yes" : "no"}, ` +
+          `markdown: ${status}, transcript: ${transcript}`,
+      );
+    }
+    if (Number.isFinite(limit) && shown.length === 0) {
+      console.error("  nothing to run (use --force to regenerate)");
+    }
+    return { written };
+  }
+
+  assertVideoIdsInFeed(feed, videoIds);
+  if (videoIds.length > 0 && selected.length === 0) {
+    throw new Error(
+      `no transcript source for the selected video(s): ${videoIds.join(", ")}`,
+    );
+  }
+  const jobs = selected.filter((job) => job.generate);
+  if (videoIds.length > 0 && jobs.length === 0) {
+    throw new Error(
+      `no generate_markdown for the selected video(s): ${videoIds.join(", ")}`,
+    );
+  }
 
   if (frontmatterOnly) {
     await updateFrontmatterOnly(jobs);
@@ -1290,7 +1364,24 @@ export async function runGenerateMarkdown({
     else pending.push(job);
   }
 
-  const prices = pending.length > 0 ? await loadPricing({ endpoint }) : null;
+  let runJobs = pending;
+  if (Number.isFinite(limit)) {
+    const ready = [];
+    const waiting = [];
+    for (const job of pending) {
+      if (await transcriptReady(job, configDir)) ready.push(job);
+      else waiting.push(job);
+    }
+    runJobs = [...ready, ...waiting].slice(0, limit);
+  }
+  const runTotal = stats.already + runJobs.length;
+  if (Number.isFinite(limit)) {
+    console.error(
+      `${runJobs.length} markdown(s) in this run (--limit ${limit})`,
+    );
+  }
+
+  const prices = runJobs.length > 0 ? await loadPricing({ endpoint }) : null;
   const modelOutputLimit = prices?.outputLimitAt(modelId) ?? null;
   const ceiling = isSet(maxOutputTokens)
     ? Number(maxOutputTokens)
@@ -1306,16 +1397,16 @@ export async function runGenerateMarkdown({
     title: "Prepare transcripts",
     rendererOptions: phaseOptions,
     task: async (_ctx, task) => {
-      const total = jobs.length;
+      const total = runJobs.length;
       if (total === 0) {
         task.skip("no video");
         return;
       }
 
-      const pendingSet = new Set(pending);
+      const pendingSet = new Set(runJobs);
       let available = 0;
       const items = [];
-      for (const job of jobs) {
+      for (const job of runJobs) {
         if (job.source === "pdf") {
           if (await exists(resolve(configDir, job.pdf))) available++;
         } else if (job.source === "html") {
@@ -1392,7 +1483,7 @@ export async function runGenerateMarkdown({
     rendererOptions: phaseOptions,
     task: async (_ctx, task) => {
       const items = [];
-      for (const job of pending) {
+      for (const job of runJobs) {
         if (job.source === "pdf") items.push(job);
         else if (job.source === "html") {
           if (!job.htmlFailed && (await exists(job.pageHtml))) items.push(job);
@@ -1407,7 +1498,7 @@ export async function runGenerateMarkdown({
       let generateDone = 0;
       const already = stats.already > 0 ? `, ${stats.already} already` : "";
       task.title =
-        `Generate markdown (${stats.already}/${jobs.length}${already})`;
+        `Generate markdown (${stats.already}/${runTotal}${already})`;
       await forEachConcurrent(items, llmConcurrency, async (job) => {
         const md = `${job.base}.md`;
         const name = relative(dir, md);
@@ -1718,7 +1809,7 @@ export async function runGenerateMarkdown({
             concurrency: llmConcurrency,
           });
           task.title =
-            `Generate markdown (${upToDate}/${jobs.length}${already})` +
+            `Generate markdown (${upToDate}/${runTotal}${already})` +
             (eta ? `  ${eta}` : "");
         }
       });

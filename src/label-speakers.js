@@ -25,6 +25,10 @@ import {
 import { loadPricing } from "./pricing.js";
 import { formatSpan } from "./progress.js";
 import {
+  assertVideoIdsInFeed,
+  selectJobsByVideoIds,
+} from "./selection.js";
+import {
   assertTextPreserved,
   cueHints,
   hasSpeakerLabels,
@@ -292,6 +296,9 @@ export async function runLabelSpeakers({
   debugLlm = false,
   dryRun = false,
   generate,
+  videoIds = [],
+  limit = Infinity,
+  jobs: providedJobs = null,
   dir = DEFAULT_DIR,
 } = {}) {
   const injectedGenerate = typeof generate === "function" ? generate : null;
@@ -314,18 +321,36 @@ export async function runLabelSpeakers({
   const llmConcurrency = Number(concurrency);
   const limiter = createLimiter(llmConcurrency);
 
-  const jobs = [];
-  for (const channel of feed) {
-    for (const video of channel.videos ?? []) {
-      for (const job of videoJobs(video, dir, channel.folder_slug)) {
-        if (!job.generate) continue;
-        // HTML transcripts already carry their own turn markers, replaced by
-        // the inferred names during generation.
-        if (job.source === "html") continue;
-        if (job.source === "pdf" && !(await exists(job.vtt))) continue;
-        jobs.push(job);
+  const baseJobs = [];
+  if (Array.isArray(providedJobs)) {
+    baseJobs.push(...providedJobs);
+  } else {
+    assertVideoIdsInFeed(feed, videoIds);
+    for (const channel of feed) {
+      for (const video of channel.videos ?? []) {
+        for (const job of videoJobs(video, dir, channel.folder_slug)) {
+          baseJobs.push({
+            ...job,
+            channelTitle: channel.title,
+          });
+        }
       }
     }
+  }
+
+  const selected =
+    providedJobs === null
+      ? selectJobsByVideoIds(baseJobs, videoIds)
+      : baseJobs;
+
+  const jobs = [];
+  for (const job of selected) {
+    if (!job.generate) continue;
+    // HTML transcripts already carry their own turn markers, replaced by
+    // the inferred names during generation.
+    if (job.source === "html") continue;
+    if (job.source === "pdf" && !(await exists(job.vtt))) continue;
+    jobs.push(job);
   }
 
   const written = [];
@@ -371,15 +396,17 @@ export async function runLabelSpeakers({
     items.push(prepared);
   }
 
+  const runItems = Number.isFinite(limit) ? items.slice(0, limit) : items;
+
   if (jobs.length > 0) {
     console.error(
-      `${items.length} dialogue markdown(s) to label` +
+      `${runItems.length} dialogue markdown(s) to label` +
         (modelId ? ` with ${modelId}` : ""),
     );
   }
 
   const prices =
-    !dryRun && !injectedGenerate && items.length > 0
+    !dryRun && !injectedGenerate && runItems.length > 0
       ? await loadPricing({ endpoint })
       : null;
   const priceAt = prices ? (at) => prices.priceAt(modelId, at) : null;
@@ -394,16 +421,16 @@ export async function runLabelSpeakers({
     title: "Label speakers",
     rendererOptions: { outputBar: 20, persistentOutput: true },
     task: async (_ctx, task) => {
-      if (items.length === 0) {
+      if (runItems.length === 0) {
         task.skip("nothing to label");
         return;
       }
 
-      const total = items.length + stats.already;
+      const total = runItems.length + stats.already;
       const already = stats.already > 0 ? `, ${stats.already} already` : "";
       task.title = `Label speakers (${stats.already}/${total}${already})`;
 
-      await forEachConcurrent(items, llmConcurrency, async (item) => {
+      await forEachConcurrent(runItems, llmConcurrency, async (item) => {
         const { job, labeled, front, title, body, units } = item;
         const name = relative(dir, labeled);
 
@@ -490,7 +517,7 @@ export async function runLabelSpeakers({
           task.output = `error (${reason})  ${name}  ${jobSpan()}`;
         } finally {
           const done = stats.already + stats.labeled;
-          task.title = `Label speakers (${done}/${items.length + stats.already}${already})`;
+          task.title = `Label speakers (${done}/${runItems.length + stats.already}${already})`;
         }
       });
     },

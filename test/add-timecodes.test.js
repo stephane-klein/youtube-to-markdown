@@ -126,3 +126,84 @@ test("runAddTimecodes skips a job without a transcript", async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("runAddTimecodes selects a video with --video", async () => {
+  const { dir, md } = await fixture();
+  const feed = [
+    {
+      title: "Chaîne",
+      url: "https://www.youtube.com/@chaine",
+      videos: [
+        {
+          title: "Essai",
+          date: "2026-10-18",
+          url: "https://www.youtube.com/watch?v=abcdefghijk",
+          download_vtt: { fr: true },
+          generate_markdown: { fr: true },
+        },
+      ],
+    },
+  ];
+  try {
+    await runAddTimecodes({ feed, dir, videoIds: ["abcdefghijk"] });
+    assert.match(await readFile(md, "utf8"), /\[0:00\] Bonjour et bienvenue/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runAddTimecodes rejects a video outside the feed", async () => {
+  const { dir, md } = await fixture();
+  const feed = [
+    {
+      title: "Chaîne",
+      url: "https://www.youtube.com/@chaine",
+      videos: [
+        {
+          title: "Essai",
+          date: "2026-10-18",
+          url: "https://www.youtube.com/watch?v=abcdefghijk",
+          download_vtt: { fr: true },
+          generate_markdown: { fr: true },
+        },
+      ],
+    },
+  ];
+  try {
+    await assert.rejects(
+      runAddTimecodes({ feed, dir, videoIds: ["zzzzzzzzzzz"] }),
+      /video not found in the feed/,
+    );
+    assert.equal(await readFile(md, "utf8"), MARKDOWN);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("runAddTimecodes --limit stops after the requested number of videos", async () => {
+  const first = await fixture();
+  const second = join(first.dir, "2026-10-19_autre.fr");
+  const secondVtt = `${second}.vtt`;
+  const secondMd = `${second}.md`;
+  await writeFile(secondVtt, VTT);
+  await writeFile(secondMd, MARKDOWN.replace("Un titre", "Un autre titre"));
+
+  const jobs = [
+    { base: first.base, vtt: first.vtt, source: "vtt", generate: true },
+    { base: second, vtt: secondVtt, source: "vtt", generate: true },
+  ];
+
+  try {
+    await runAddTimecodes({ dir: first.dir, jobs, limit: 1 });
+    assert.match(
+      await readFile(first.md, "utf8"),
+      /\[0:00\] Bonjour et bienvenue/,
+    );
+    assert.doesNotMatch(await readFile(secondMd, "utf8"), /\[0:00\]/);
+
+    await runAddTimecodes({ dir: first.dir, jobs, limit: 1 });
+    assert.match(await readFile(secondMd, "utf8"), /\[0:00\]/);
+  } finally {
+    await rm(first.dir, { recursive: true, force: true });
+  }
+});
